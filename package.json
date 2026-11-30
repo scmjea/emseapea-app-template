@@ -3,6 +3,15 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "build": "node scripts/build.mjs",
     "test": "node --test"
+  },
+  "emseapea": {
+    "build": {
+      "output": "dist",
+      "main": "index.js",
+      "files": "public",
+      "scriptSites": []
+    }
   }
 }

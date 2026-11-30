@@ -161,6 +161,8 @@
  * at the bottom of this file does — and not to skip it.
  */
 
+import { serveFrontEnd } from './front-end.js';
+
 /** Lower-case because `Headers` lookups are case-insensitive either way, and
  *  this is the one name both ends of the contract have to agree on. */
 const PERSON_HEADER = 'x-emseapea-person';
@@ -849,6 +851,9 @@ export default {
       if (pathname === '/me/google-files') return await myGoogleFiles(request, env, seen);
       const refusal = refuseUnverified(seen);
       if (refusal) return refusal;
+      // EMS-578: a page, stylesheet or image from public/, after the front door.
+      const file = await serveFrontEnd(request, env);
+      if (file) return file;
       return home(request, env, seen);
     } catch (e) {
       return json({ error: e instanceof Error ? e.message : 'Something went wrong.' }, 500);

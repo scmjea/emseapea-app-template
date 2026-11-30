@@ -45,6 +45,26 @@ emseapea provisioning broker. It comes with:
 Build whatever the approved intent describes. Every deploy goes through the
 emseapea deploy gate.
 
+## A front end
+
+| Where | What |
+| --- | --- |
+| `public/` | Pages, stylesheets, images, fonts. `public/index.html` is `/`. |
+| `src/` | The Worker. `src/index.js` is where it starts. |
+| `npm run build` | Writes `dist/` (code) and `dist/public/` (front end). Run by CI, not by you. |
+| `package.json` → `emseapea.build` | `output`, `main`, `files` — what emseapea reads. `scriptSites`: other sites the pages load scripts or stylesheets from, e.g. `["https://cdn.jsdelivr.net"]`. |
+
+- Pages go up with the code, from the approved commit. Changing one is a new
+  publish and a new sign-off.
+- Every request reaches the Worker first; files are served after the front door,
+  by `src/front-end.js`, with a Content-Security-Policy.
+- Scripts and stylesheets load from this app, plus `scriptSites`. Each listed
+  site is shown to whoever approves the app. An unlisted one stops the publish.
+- No inline `<script>`. No keys in any file here — every file is sent to every
+  browser.
+- Up to 500 files, 20 MB in all, 5 MB a file.
+- Vite or React: build into `dist/public/`, keep `dist/index.js` as the Worker.
+
 ## Two headers, and they are not interchangeable
 
 ```http
@@ -114,8 +134,8 @@ below, and read it before you serve anything.
 
 ### Where the session lives, and the trade-offs
 
-A governed app is uploaded as a single ES module with plain-text variables —
-no KV, no Durable Object, no disk, no second file. The only place left to keep
+A governed app is uploaded as its built code, its front end and its variables —
+no KV, no Durable Object, no disk it can write. The only place left to keep
 anything between requests is the person's own browser, so the token rides in a
 `__Host-`-prefixed `HttpOnly; Secure; SameSite=Lax` cookie on this app's own
 origin. What that costs:
