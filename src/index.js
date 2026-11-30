@@ -362,15 +362,17 @@ export async function verifyViewer(request, env, fetchImpl = fetch) {
 /**
  * Step 1: send the person to emseapea to sign in.
  *
- * `prompt=consent` IS sent, and that is a decision rather than boilerplate.
- * Better Auth only shows the consent screen when a client asks for it;
- * without it a code is minted and returned with nothing shown to the person.
- * The control plane also adds it server-side on a first authorization, so this
- * is belt and braces — but this file is a copy that can never be updated, and
- * "an organisation's person is told before an app can act as them" is too
- * important to make conditional on code in another repository. The price is
- * that the consent screen appears on every sign-in, including the hourly one
- * after a token expires. That is the trade we are making, on purpose.
+ * `prompt` IS NOT SENT (emseapea D406). Emseapea decides when the person is
+ * asked: it shows its consent screen the first time a person opens this app,
+ * and whenever it cannot yet tell who they are, and it refuses anybody outside
+ * the app's organisation either way (D399). This app used to send
+ * `prompt=consent` on every sign-in, which put the consent screen in front of
+ * people about once an hour, each time the token expired. Without it, renewing
+ * the token while the person's emseapea sign-in lasts is a redirect they do not
+ * see.
+ *
+ * `offline_access` is not asked for either. Emseapea would not give this app a
+ * refresh token if it were (D406).
  */
 export async function startSignIn(request, env, fetchImpl = fetch) {
   const endpoints = await discoverEndpoints(env, fetchImpl);
@@ -389,7 +391,6 @@ export async function startSignIn(request, env, fetchImpl = fetch) {
   authorize.searchParams.set('state', state);
   authorize.searchParams.set('code_challenge', challenge);
   authorize.searchParams.set('code_challenge_method', 'S256');
-  authorize.searchParams.set('prompt', 'consent');
 
   const headers = new Headers({ location: authorize.toString() });
   // Only the verifier and the state — never the token, which does not exist
