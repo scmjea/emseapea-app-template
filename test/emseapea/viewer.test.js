@@ -30,7 +30,8 @@
  */
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import worker, { verifyViewer } from '../src/index.js';
+import worker from './worker.js';
+import { verifyViewer } from '../../src/emseapea/signin.js';
 
 /** Obvious placeholders. Nothing here is, or resembles, a real credential. */
 const ENV = {
@@ -252,7 +253,7 @@ test('the worked example verifies for itself when called on its own', async () =
   // A builder's first route is a copy of this one. A copy that only checks
   // because the handler remembered to is a copy that stops checking the moment
   // it is pasted somewhere new.
-  const { myGoogleFiles } = await import('../src/index.js');
+  const { myGoogleFiles } = await import('../../src/emseapea/example.js');
   const res = await myGoogleFiles(get('/me/google-files', forged('anything')), ENV);
   assert.equal(res.status, 401);
   assert.equal(gatewayCalls().length, 0);
