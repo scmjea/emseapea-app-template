@@ -7,7 +7,7 @@
  * so what is proven here is that this app makes exactly the requests the
  * control plane's own end-to-end test (`app/test/app-signin-e2e.test.ts` in
  * the emseapea repo) proves the control plane answers — discovery, authorize
- * with PKCE S256 and `prompt=consent`, then a code-for-token exchange with the
+ * with PKCE S256 and no `prompt`, then a code-for-token exchange with the
  * verifier and no client secret. The two halves have never run in one process
  * and NOTHING here proves a deployed app signs a real person in.
  *
@@ -199,9 +199,12 @@ test('the challenge really is SHA-256 of the verifier this app kept', async () =
   assert.ok(!res.headers.get('location').includes(flow.get('verifier')));
 });
 
-test('prompt=consent is sent, so the person is asked before anything is granted', async () => {
+test('no prompt is sent, so renewing the token every hour shows no consent screen (D406)', async () => {
   const res = await worker.fetch(get('/auth/emseapea/signin'), ENV);
-  assert.equal(new URL(res.headers.get('location')).searchParams.get('prompt'), 'consent');
+  const asked = new URL(res.headers.get('location')).searchParams;
+  assert.equal(asked.get('prompt'), null);
+  // And no refresh token is asked for: emseapea would refuse one to an app.
+  assert.ok(!asked.get('scope').split(' ').includes('offline_access'));
 });
 
 test('the in-flight sign-in cookie is HttpOnly, Secure, SameSite=Lax and __Host-', async () => {

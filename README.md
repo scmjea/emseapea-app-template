@@ -128,9 +128,9 @@ below, and read it before you serve anything.
    repo is a copy that does not track the template — a frozen URL could never
    be corrected; a discovery document can.
 2. **Authorize with PKCE.** The app invents a random `code_verifier`, sends
-   only its SHA-256 hash, and redirects the person to emseapea. It sends
-   `prompt=consent`, so the person is shown what they are agreeing to before
-   anything is granted — on every sign-in, deliberately.
+   only its SHA-256 hash, and redirects the person to emseapea. It sends no
+   `prompt`: emseapea shows its consent screen the first time a person opens
+   the app, and not on the hourly renewal after that.
 3. **Exchange.** emseapea returns an authorization code; the app trades it for
    a token, presenting the original verifier. **There is no client secret**:
    this app is registered as a *public* OAuth client and PKCE is its proof.
@@ -152,7 +152,8 @@ origin. What that costs:
   `HttpOnly` keeps script out, `Secure` keeps it off plaintext HTTP, and
   `__Host-` stops a neighbouring host on the same parent domain writing it.
 - **No refresh token.** Nothing long-lived is stored anywhere; when the token
-  expires the person signs in again — one redirect, and one consent screen.
+  expires the app sends the person back through sign-in — one redirect, which
+  they do not see while their emseapea sign-in lasts (8 hours idle, 24 at most).
 - **No server-side session, so no way to end one from here** beyond clearing
   the cookie and revoking the token at sign-out.
 
