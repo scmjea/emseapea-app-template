@@ -14,6 +14,8 @@
  *   GATEWAY_URL         where the gateway is, where there is no binding.
  *   CREDENTIAL_HANDLE   this app's key for the gateway, where there is no
  *                       binding. Never written into the code, never logged.
+ *   EMSEAPEA_STORAGE    JSON: the storage this app was granted, if any. Its
+ *                       keys are the only paths `callStorage` will reach.
  *   EMSEAPEA_URL        where the control plane lives (an origin).
  *   EMSEAPEA_CLIENT_ID  this app's own OAuth client id.
  */

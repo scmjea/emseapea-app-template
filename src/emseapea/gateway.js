@@ -32,6 +32,10 @@
  * calling from the platform itself: this app holds no key. Where there is no
  * binding, the deploy gives it GATEWAY_URL and CREDENTIAL_HANDLE instead. Never
  * write either into the code: Emseapea's checks refuse an app that does.
+ *
+ * THE APP'S OWN STORAGE (emseapea EMS-622) is not a system, and nobody signs in
+ * to it, so it has its own call: `callStorage`. It reaches the gateway the same
+ * way, sends no person, and only reaches the storage this app was granted.
  */
 import { PERSON_HEADER } from './env.js';
 
@@ -55,8 +59,55 @@ export async function callGateway(env, path, personToken, init = {}) {
   if (!personToken) throw new Error('callGateway needs the signed-in person');
   if (!String(path).startsWith('/u/')) throw new Error('callGateway takes a /u/<system>/ path');
   const headers = new Headers(init.headers);
-  headers.delete('authorization');
   headers.set(PERSON_HEADER, personToken);
+  return send(env, path, headers, init);
+}
+
+/**
+ * One call to this app's OWN storage: its files, or its database through the
+ * gateway (emseapea EMS-622).
+ *
+ * `path` is `/u/<storage key>/...`, as CONNECTORS.md gives it. The key has to
+ * be one this app was granted, as the deploy lists it in `EMSEAPEA_STORAGE`.
+ * Anything else is refused here, before a request is made: this is not a way
+ * to call a system as nobody. Systems go through `callGateway`.
+ *
+ * Nobody signs in to an app's own storage, so no person is sent, even one put
+ * in `init.headers`. The gateway learns which app is calling exactly as it
+ * does for `callGateway`: the binding on Cloudflare, the deployed key
+ * elsewhere.
+ */
+export async function callStorage(env, path, init = {}) {
+  const key = /^\/u\/([^/?#]+)/.exec(String(path))?.[1];
+  if (!key) throw new Error('callStorage takes a /u/<storage key>/ path');
+  if (!grantedStorageKeys(env).includes(key)) {
+    throw new Error(
+      `callStorage reaches only this app's own storage, and "${key}" is not in ` +
+        'EMSEAPEA_STORAGE. Call a system with callGateway.',
+    );
+  }
+  const headers = new Headers(init.headers);
+  headers.delete(PERSON_HEADER);
+  return send(env, path, headers, init);
+}
+
+/** The storage keys the deploy granted this app (`EMSEAPEA_STORAGE`, JSON). */
+function grantedStorageKeys(env) {
+  try {
+    const granted = JSON.parse(env.EMSEAPEA_STORAGE ?? '[]');
+    return Array.isArray(granted) ? granted.map((g) => g?.key).filter(Boolean) : [];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Where every call leaves for the gateway. The binding when the deploy gave
+ * one, and the key only when it did not. A key the caller put in the headers
+ * is always dropped, and a redirect is answered, never followed (D397).
+ */
+async function send(env, path, headers, init) {
+  headers.delete('authorization');
   if (!headers.has('accept')) headers.set('accept', 'application/json');
   const request = { ...init, headers, redirect: 'manual' };
 

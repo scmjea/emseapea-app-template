@@ -7,8 +7,10 @@
  * `{ outcome: 'anonymous' }` for somebody who has not signed in.
  *
  * Call a system with `callGateway(env, '/u/<system>/...', viewer.token)` from
- * ./emseapea/gateway.js. CONNECTORS.md lists the systems this app may reach and
- * how. Never write a gateway address or a key into this code: Emseapea's
+ * ./emseapea/gateway.js, and the app's own storage with
+ * `callStorage(env, '/u/<storage key>/...', init)`. CONNECTORS.md lists the
+ * systems and storage this app may reach, and how. Never write a gateway
+ * address or a key into this code: Emseapea's
  * checks refuse an app that does, and the deploy gives it what it needs.
  *
  * Keep src/index.js and src/emseapea/ as they are. Emseapea refuses to publish
