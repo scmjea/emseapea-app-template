@@ -34,28 +34,53 @@ emseapea provisioning broker. It comes with:
   known insecure patterns; it is not exhaustive and a green check is not a
   guarantee the code is secure — write safe code regardless of what the scan
   finds.
-- A credential handle (never a raw secret) delivered via `get_workspace`;
-  redeem it through your organization's gateway (`/u/<system>/...`).
+- **No key in the code.** On Cloudflare the app reaches your organization's
+  gateway through a binding, and holds no key at all. Elsewhere the deploy gives
+  it `CREDENTIAL_HANDLE`. No tool shows a key, and the checks refuse code that
+  contains one.
 - A worked example of an on-behalf-of call — a person reading their own Google
-  Drive files — in `src/index.js`, and tests for it in `test/`. Run them with
-  `npm test` (Node's own test runner; there are no dependencies to install).
+  Drive files — in `src/emseapea/example.js`, and tests in `test/`. Run them
+  with `npm test` (Node's own test runner; there are no dependencies to install).
 - **Sign-in with emseapea, already wired.** A person opens the app, signs in to
   your organization's emseapea, and the app calls the gateway as *them*.
 
 Build whatever the approved intent describes. Every deploy goes through the
 emseapea deploy gate.
 
+## What is yours, and what is Emseapea's
+
+| Path | Whose |
+| --- | --- |
+| `src/app.js`, and anything it imports | Yours. Your routes go here. |
+| `src/index.js`, `src/emseapea/` | Emseapea's: sign-in, the viewer check, the gateway call, the environment, security headers, the page shell. |
+| `test/emseapea/` | Emseapea's tests of that code. A required check on every publish. |
+| `.github/workflows/`, `.semgrep/`, `.gitleaks.toml` | Emseapea's checks. |
+| Everything else in `test/`, `README.md`, `package.json` | Yours. |
+
+Emseapea's files must stay exactly as the template made them. Publishing an app
+that changed one is refused: *This app no longer uses Emseapea's sign-in and
+gateway code. Rebuild on the template.*
+
+Call a system from `src/app.js` with:
+
+```js
+import { callGateway } from './emseapea/gateway.js';
+
+const res = await callGateway(env, '/u/google/drive/v3/files', viewer.token);
+```
+
 ## Two headers, and they are not interchangeable
 
 ```http
-GET {GATEWAY_URL}/u/google/drive/v3/files?pageSize=10
-Authorization: Bearer {CREDENTIAL_HANDLE}
+GET /u/google/drive/v3/files?pageSize=10
 X-Emseapea-Person: {the signed-in person's emseapea token}
 ```
 
-`Authorization` says which **app** is calling. It is not a vendor token, it
-never reaches the vendor, and it goes to `GATEWAY_URL` — never to the vendor's
-own host, whatever the vendor's documentation says.
+**Which app** is calling is said by the binding on Cloudflare, or by
+`Authorization: Bearer` with `CREDENTIAL_HANDLE` where there is none.
+`callGateway` does both; neither is a vendor token, neither reaches the vendor,
+and the call goes to the gateway — never to the vendor's own host, whatever the
+vendor's documentation says.
 
 `X-Emseapea-Person` says which **person** the app is calling for. Systems your
 org reaches "only what the person using it can already see" need it: on Google
@@ -68,8 +93,8 @@ log, store, or send it anywhere except `GATEWAY_URL`.
 
 The token is an OAuth access token issued by the emseapea control plane's own
 sign-in — the same kind an MCP client carries. The control plane rejects it if
-the person's organization is not the one this app's handle belongs to, so a
-borrowed token from another org buys nothing.
+the person's organization is not this app's, so a borrowed token from another
+org buys nothing.
 
 1. **Your caller already holds one issued to this app.** A caller that got a
    token through this app's own sign-in sends it as `X-Emseapea-Person`.
@@ -114,8 +139,7 @@ below, and read it before you serve anything.
 
 ### Where the session lives, and the trade-offs
 
-A governed app is uploaded as a single ES module with plain-text variables —
-no KV, no Durable Object, no disk, no second file. The only place left to keep
+A governed app has no KV, no Durable Object and no disk. The only place left to keep
 anything between requests is the person's own browser, so the token rides in a
 `__Host-`-prefixed `HttpOnly; Secure; SameSite=Lax` cookie on this app's own
 origin. What that costs:
@@ -234,5 +258,5 @@ never got.
 
 A repository generated from this template gets a copy of these files; it does
 not track them. Changes made here do not reach a repo that already exists — if
-this app was created before this section appeared, `src/index.js` will not sign
-anybody in, and you will need to copy the current template by hand.
+this app was created before this section appeared, it will not sign anybody in,
+and Emseapea will not publish it: rebuild it on the current template.
