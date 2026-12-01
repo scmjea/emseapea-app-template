@@ -1,0 +1,27 @@
+# Emseapea's secret-scan rules for a governed app (D403, EMS-604).
+#
+# The template's own copy is `.gitleaks.toml` at the root of every app
+# repository, and the `secret-scan` job passes it to gitleaks with --config.
+# This copy in the emseapea repository is the one the rule is tested against
+# (app/test/the-scanners-know-an-emseapea-key.test.ts). Keep the two the same.
+#
+# gitleaks' own rules stay on: this adds one, it does not replace them.
+title = "Emseapea governed app"
+
+[extend]
+useDefault = true
+
+# An Emseapea gateway handle written into the code. On 24 Nov 2026 an app
+# reached publish with one hard-coded and passed, because gitleaks did not know
+# the prefix. The app never needs one in its code: it reaches the gateway
+# through the platform binding, or reads CREDENTIAL_HANDLE at run time.
+#
+# Written broader than a real handle (`emcp_` and 32 hex characters) on
+# purpose: anything after the prefix that is eight characters or longer is
+# caught, so the rule can be proved against an obviously fake placeholder
+# rather than against a string shaped like a working key.
+[[rules]]
+id = "emseapea-gateway-handle"
+description = "An Emseapea gateway handle is written into the code. Remove it: the app is given its key at deploy and never holds one in its code."
+regex = '''emcp_[A-Za-z0-9_-]{8,}'''
+keywords = ["emcp_"]

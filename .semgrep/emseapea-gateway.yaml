@@ -1,0 +1,43 @@
+# Emseapea's code rules for a governed app (D403, EMS-604).
+#
+# The template's own copy is `.semgrep/emseapea-gateway.yaml` in every app
+# repository, run by the `semgrep` job with the rest of `.semgrep/`. This copy
+# in the emseapea repository is the one the rules are tested against
+# (app/test/the-scanners-know-an-emseapea-key.test.ts). Keep the two the same.
+#
+# Both rules look for a string written into the code, not for a call: the app
+# that reached publish on 24 Nov 2026 called the gateway at an address it had
+# been shown, with a key it had been shown, and neither is ever something an
+# app's own code should contain. The template's code builds both from what the
+# deploy gives it, so neither rule fires on it.
+rules:
+  - id: emseapea-hard-coded-gateway-address
+    message: >-
+      A gateway address is written into the code. Call the gateway with
+      callGateway from src/emseapea/gateway.js, which finds it from what the
+      deploy gives the app.
+    metadata:
+      references:
+        - https://linear.app/emseapea/issue/EMS-604
+    languages: [javascript, typescript]
+    severity: ERROR
+    # A quoted address that is either an Emseapea gateway's own host
+    # (`gw-<environment>-[preview-]<12 hex>.<domain>`) or any host followed by
+    # the gateway's `/u/<system>/` path.
+    pattern-regex: >-
+      ["'`]https?://(?:gw-[a-z0-9]+-(?:preview-)?[0-9a-f]{12}\.[A-Za-z0-9.-]+|[A-Za-z0-9.-]+(?::[0-9]+)?/u/[a-z0-9_-]+(?:/|["'`]))
+  - id: emseapea-bearer-literal
+    message: >-
+      A bearer token is written into the code. A key reaches this app from its
+      deploy, never from its code: use callGateway from
+      src/emseapea/gateway.js.
+    metadata:
+      references:
+        - https://linear.app/emseapea/issue/EMS-604
+    languages: [javascript, typescript]
+    severity: ERROR
+    # A whole quoted string that is a bearer credential, with or without the
+    # header's name in front: 'Bearer abc…' or "Authorization: Bearer abc…".
+    # A template string that fills the token in (`Bearer ${token}`) is not one.
+    pattern-regex: >-
+      ["'`](?:[Aa]uthorization:\s*)?[Bb]earer\s+[A-Za-z0-9._~+/=-]{8,}["'`]

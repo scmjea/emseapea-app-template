@@ -32,7 +32,9 @@ jobs:
           ./gitleaks version
           # Exits non-zero when it finds something. --redact keeps the secret
           # itself out of the log, which is otherwise a second place it leaks.
-          ./gitleaks detect --source . --redact --verbose
+          # .gitleaks.toml keeps gitleaks' own rules and adds Emseapea's
+          # gateway handle (emseapea D403); named here so nothing else is read.
+          ./gitleaks detect --source . --config .gitleaks.toml --redact --verbose
   semgrep:
     runs-on: ubuntu-latest
     container:
@@ -46,7 +48,26 @@ jobs:
       # See .semgrep/child-process-node-prefix.yaml for the rules and why
       # p/javascript, p/typescript and p/security-audit were evaluated and
       # rejected instead of this (docs/architecture.md D14, main repo).
+      # .semgrep/emseapea-gateway.yaml (emseapea D403) refuses a gateway address
+      # or a Bearer token written into the code.
       - run: semgrep scan --config p/default --config .semgrep/ --error
+  template-tests:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+      # Emseapea's own tests of the sign-in and gateway code (emseapea D403).
+      # The publish gate reads this job by name and refuses unless it
+      # succeeded. Nothing is installed: the code under test has no
+      # dependencies, so nothing the app added runs here.
+      - name: Emseapea's sign-in and gateway tests
+        run: node --test 'test/emseapea/*.test.js'
   build:
     runs-on: ubuntu-latest
     permissions:

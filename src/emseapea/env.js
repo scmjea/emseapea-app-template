@@ -1,0 +1,33 @@
+/**
+ * What the deploy gives this app, read in one place.
+ * *
+ * PROTECTED (emseapea D403). Emseapea checks at publish that src/index.js and
+ * every file under src/emseapea/ and test/emseapea/ is byte-identical to the
+ * template version this repository was created from, and refuses to publish
+ * an app that changed one. Your app is src/app.js and whatever it imports.
+ *
+ * Every value here arrives from Emseapea at deploy, never from the code:
+ *
+ *   EMSEAPEA_GATEWAY    a service binding to your organisation's gateway, on
+ *                       Cloudflare. The gateway learns which app is calling
+ *                       from the platform, so this app holds no key at all.
+ *   GATEWAY_URL         where the gateway is, where there is no binding.
+ *   CREDENTIAL_HANDLE   this app's key for the gateway, where there is no
+ *                       binding. Never written into the code, never logged.
+ *   EMSEAPEA_URL        where the control plane lives (an origin).
+ *   EMSEAPEA_CLIENT_ID  this app's own OAuth client id.
+ */
+
+/** Lower-case because `Headers` lookups are case-insensitive either way, and
+ *  this is the one name both ends of the contract have to agree on. */
+export const PERSON_HEADER = 'x-emseapea-person';
+
+/** True when emseapea gave this app what it needs to sign anybody in. */
+export function signInConfigured(env) {
+  return Boolean(env?.EMSEAPEA_URL && env?.EMSEAPEA_CLIENT_ID);
+}
+
+/** True when the deploy gave this app a way to reach its gateway. */
+export function gatewayConfigured(env) {
+  return Boolean(env?.EMSEAPEA_GATEWAY) || Boolean(env?.GATEWAY_URL && env?.CREDENTIAL_HANDLE);
+}

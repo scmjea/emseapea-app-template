@@ -15,7 +15,9 @@
  */
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import worker, { discoverEndpoints, signInConfigured } from '../src/index.js';
+import worker from './worker.js';
+import { discoverEndpoints } from '../../src/emseapea/signin.js';
+import { signInConfigured } from '../../src/emseapea/env.js';
 
 /** Obvious placeholders. Nothing here is, or resembles, a real credential. */
 const ENV = {

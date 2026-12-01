@@ -1,6 +1,11 @@
 /**
  * THIS APP'S FRONT END: the pages, stylesheets and images in `public/`
  * (emseapea EMS-578, D409).
+ * *
+ * PROTECTED (emseapea D403, D409). Emseapea checks at publish that this file
+ * is byte-identical to the template version this repository was created from,
+ * and refuses to publish an app that changed it: it is what holds the
+ * Content-Security-Policy the approver agreed to. Your pages are in public/.
  *
  * `npm run build` copies `public/` into `dist/public/`, and package.json names
  * that folder as the front end (`emseapea.build.files`). Emseapea uploads it
@@ -8,8 +13,8 @@
  * cannot change without a new publish and a new sign-off.
  *
  * EVERY REQUEST REACHES THIS WORKER FIRST. The files are not served around it:
- * the handler in `index.js` runs its front door, and only then asks
- * `serveFrontEnd`, which reads the file through the `ASSETS` binding and adds
+ * the front door in `emseapea/front-door.js` checks the viewer, and only then
+ * asks `serveFrontEnd`, which reads the file through the `ASSETS` binding and adds
  * the headers below. On Cloudflare that is Workers static assets with
  * `run_worker_first`; on Azure it is the runtime's own `ASSETS`.
  *

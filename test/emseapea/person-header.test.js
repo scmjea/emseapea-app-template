@@ -7,12 +7,9 @@
  */
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import worker, {
-  personTokenFrom,
-  callGateway,
-  connectUrl,
-  noAccountAnswer,
-} from '../src/index.js';
+import worker from './worker.js';
+import { callGateway } from '../../src/emseapea/gateway.js';
+import { connectUrl, noAccountAnswer, personTokenFrom } from '../../src/emseapea/signin.js';
 
 // Obvious placeholders. Nothing here is, or resembles, a real credential.
 const ENV = {
@@ -106,7 +103,8 @@ test('with a person: the handle and the person go to the gateway, in their own h
   assert.equal(calls.length, 1);
   const [call] = calls;
   // Addressed to the gateway, not to Google.
-  assert.ok(call.url.startsWith('https://gateway.example/u/google/'), call.url);
+  assert.equal(new URL(call.url).origin, new URL(ENV.GATEWAY_URL).origin, call.url);
+  assert.ok(new URL(call.url).pathname.startsWith('/u/google/'), call.url);
   assert.equal(call.headers.get('authorization'), `Bearer ${ENV.CREDENTIAL_HANDLE}`);
   assert.equal(call.headers.get('x-emseapea-person'), PERSON);
   // The two must never be conflated: the person's token is not an app handle.
