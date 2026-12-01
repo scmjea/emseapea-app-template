@@ -71,6 +71,19 @@ import { callGateway } from './emseapea/gateway.js';
 const res = await callGateway(env, '/u/google/drive/v3/files', viewer.token);
 ```
 
+Reach the app's own storage, if it was granted any, with `callStorage`. The
+storage key is in `CONNECTORS.md`. No person is sent: nobody signs in to it.
+
+```js
+import { callStorage } from './emseapea/gateway.js';
+
+await callStorage(env, '/u/<storage key>/invoices/2026-01.csv', { method: 'PUT', body: 'date,amount' });
+const file = await callStorage(env, '/u/<storage key>/invoices/2026-01.csv');
+```
+
+Neither call names a key. On Cloudflare both go through the binding; elsewhere
+they send `CREDENTIAL_HANDLE` for you.
+
 ## A front end
 
 | Where | What |
