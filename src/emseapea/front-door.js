@@ -8,10 +8,12 @@
  *
  * In order: the three sign-in routes; then the viewer is checked once, here,
  * for everything else (EMS-324), and a session this app cannot stand behind is
- * refused; then the request is the app's (src/app.js), which is handed what
- * was found out about the viewer. Every response leaves with the security
- * headers.
+ * refused; then a file from the app's front end (public/, served by
+ * src/front-end.js with its Content-Security-Policy), if the request names
+ * one; then the request is the app's (src/app.js), which is handed what was
+ * found out about the viewer. Every response leaves with the security headers.
  */
+import { serveFrontEnd } from '../front-end.js';
 import { signInConfigured } from './env.js';
 import { withSecurityHeaders } from './headers.js';
 import { json, page } from './shell.js';
@@ -73,6 +75,10 @@ async function answer(app, request, env, ctx) {
     const seen = await verifyViewer(request, env);
     const refusal = refuseUnverified(seen);
     if (refusal) return refusal;
+    // EMS-578 (D409): a page, stylesheet or image from public/, only ever
+    // after the check above, and before the app's own routes.
+    const file = await serveFrontEnd(request, env);
+    if (file) return file;
     const res = await app.fetch(request, env, { viewer: seen, ctx });
     if (!(res instanceof Response)) return json({ error: 'This app answered with nothing.' }, 500);
     return res;

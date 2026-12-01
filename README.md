@@ -52,10 +52,12 @@ emseapea deploy gate.
 | Path | Whose |
 | --- | --- |
 | `src/app.js`, and anything it imports | Yours. Your routes go here. |
+| `public/` | Yours. Your pages, stylesheets and images. |
 | `src/index.js`, `src/emseapea/` | Emseapea's: sign-in, the viewer check, the gateway call, the environment, security headers, the page shell. |
+| `src/front-end.js` | Emseapea's: serves `public/` after the front door, with the Content-Security-Policy the approver agreed to. |
 | `test/emseapea/` | Emseapea's tests of that code. A required check on every publish. |
 | `.github/workflows/`, `.semgrep/`, `.gitleaks.toml` | Emseapea's checks. |
-| Everything else in `test/`, `README.md`, `package.json` | Yours. |
+| Everything else in `test/`, `scripts/`, `README.md`, `package.json` | Yours. |
 
 Emseapea's files must stay exactly as the template made them. Publishing an app
 that changed one is refused: *This app no longer uses Emseapea's sign-in and
@@ -68,6 +70,27 @@ import { callGateway } from './emseapea/gateway.js';
 
 const res = await callGateway(env, '/u/google/drive/v3/files', viewer.token);
 ```
+
+## A front end
+
+| Where | What |
+| --- | --- |
+| `public/` | Pages, stylesheets, images, fonts. `public/index.html` is `/`. |
+| `src/` | The Worker. `src/index.js` is where it starts; your routes are in `src/app.js`. |
+| `npm run build` | Writes `dist/` (code) and `dist/public/` (front end). Run by CI, not by you. |
+| `package.json` → `emseapea.build` | `output`, `main`, `files` — what emseapea reads. `scriptSites`: other sites the pages load scripts or stylesheets from, e.g. `["https://cdn.jsdelivr.net"]`. |
+
+- Pages go up with the code, from the approved commit. Changing one is a new
+  publish and a new sign-off.
+- Every request reaches the Worker first; files are served after the front door,
+  by `src/front-end.js`, with a Content-Security-Policy. A file in `public/`
+  answers a GET or HEAD before `src/app.js` is asked.
+- Scripts and stylesheets load from this app, plus `scriptSites`. Each listed
+  site is shown to whoever approves the app. An unlisted one stops the publish.
+- No inline `<script>`. No keys in any file here — every file is sent to every
+  browser.
+- Up to 500 files, 20 MB in all, 5 MB a file.
+- Vite or React: build into `dist/public/`, keep `dist/index.js` as the Worker.
 
 ## Two headers, and they are not interchangeable
 
@@ -139,7 +162,8 @@ below, and read it before you serve anything.
 
 ### Where the session lives, and the trade-offs
 
-A governed app has no KV, no Durable Object and no disk. The only place left to keep
+A governed app is uploaded as its built code, its front end and its variables —
+no KV, no Durable Object, no disk it can write. The only place left to keep
 anything between requests is the person's own browser, so the token rides in a
 `__Host-`-prefixed `HttpOnly; Secure; SameSite=Lax` cookie on this app's own
 origin. What that costs:
