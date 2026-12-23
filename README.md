@@ -197,8 +197,8 @@ origin. What that costs:
 ### When a sign-in ends on an open page
 
 A sign-in lasts about an hour. When it ends, the page shows one line, *Your
-sign-in has ended*, with **Sign in again**. That opens a new tab; the page and
-what was typed stay where they are. There is nothing to build:
+sign-in has ended*, with **Sign in again**. That opens a new tab and leaves the
+page as it is. There is nothing to build:
 
 - The front door adds one script to the `<head>` of an HTML page it serves to
   somebody signed in. A page with no `<head>` tag does not get it.
@@ -210,8 +210,9 @@ what was typed stay where they are. There is nothing to build:
 - **An app open to visitors:** somebody who was never signed in gets no script,
   and their calls reach `src/app.js` as before. Somebody whose sign-in ended is
   not turned into a visitor mid-page. Reloading makes them one.
-- Not covered: a form sent from script with `form.submit()`, `sendBeacon`,
-  WebSockets, and calls from a web worker.
+- Not covered: a form sent after the sign-in was ended early from Emseapea, a
+  form sent from script with `form.submit()`, `sendBeacon`, WebSockets, and
+  calls from a web worker.
 
 A page's own code should keep what was typed when a save answers `401`.
 

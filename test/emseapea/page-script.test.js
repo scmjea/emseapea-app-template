@@ -307,7 +307,7 @@ test('the script shows one line when the sign-in ends, never repeats the call, a
   assert.equal(sent.length, 2);
   assert.equal(body.children.length, 1);
   const [words, link] = body.children[0].parts;
-  assert.equal(words.textContent, 'Your sign-in has ended. What you typed is still here.');
+  assert.equal(words.textContent, 'Your sign-in has ended. Keep this page open.');
   assert.equal(link.textContent, 'Sign in again');
   assert.equal(link.href, `/auth/emseapea/signin?return_to=${SIGNED_IN_PATH}`);
   assert.equal(link.target, '_blank');
