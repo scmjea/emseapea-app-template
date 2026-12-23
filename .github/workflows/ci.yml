@@ -99,10 +99,12 @@ jobs:
       # --timeout-threshold 0 is the same for slow rules: by default, three rules
       # too slow for a big file end the scan of it.
       #
-      # A SCAN THAT DID NOT FINISH FAILS. Semgrep passes when it gives up on a
-      # file, so its own list of what went wrong is read afterwards, also when it
-      # found something. Not --strict, which fails for valid code Semgrep can only
-      # partly read and does not say which file.
+      # A SCAN THAT SAYS IT DID NOT FINISH FAILS. Semgrep passes when it gives up
+      # on a file, so its own list of what went wrong is read afterwards, also when
+      # it found something. That list is not complete: a data-flow rule that gives
+      # up on one very large function ("Fixpoint timeout") is left out of it. Not
+      # --strict, which fails for valid code Semgrep can only partly read and does
+      # not say which file.
       #
       # EMSEAPEA'S OWN RULES RUN AGAIN with --disable-nosem, so a `nosemgrep`
       # comment cannot excuse what .semgrep/ refuses. It still works for p/default.

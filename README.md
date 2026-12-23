@@ -34,13 +34,16 @@ emseapea provisioning broker. It comes with:
   known insecure patterns; it is not exhaustive and a green check is not a
   guarantee the code is secure — write safe code regardless of what the scan
   finds.
-  - **A secret cannot be excused.** A `gitleaks:allow` comment does nothing here,
-    and the scan reads every commit on every branch. Replace the secret where it
-    was issued.
+  - **A leaked secret keeps the check red.** Replace it where it was issued: that
+    makes it harmless. The check stays red all the same while the old commit is
+    on any branch, and a `gitleaks:allow` comment no longer works. Ask your
+    administrator, who asks Emseapea.
   - **A `nosemgrep` comment works for the general rules, not for Emseapea's own**
     in `.semgrep/`. The approver sees the comment in the code, so say why.
-  - **A file Semgrep cannot finish fails the check**, and is named. Split it, or
-    install the library in `package.json` instead of copying it in.
+  - **A file Semgrep says it could not finish fails the check**, and is named.
+    Split it, or install the library in `package.json` instead of copying it in.
+    Semgrep does not always say: it can give up quietly on part of a very large
+    function.
 - **No key in the code.** On Cloudflare the app reaches your organization's
   gateway through a binding, and holds no key at all. Elsewhere the deploy gives
   it `CREDENTIAL_HANDLE`. No tool shows a key, and the checks refuse code that
