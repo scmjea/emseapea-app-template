@@ -224,7 +224,7 @@ test('signing in sets a cookie the page can read that says only "yes", for as lo
   const back = await ask(`/auth/emseapea/callback?code=placeholder-code&state=${state}`, {
     headers: { cookie: kept },
   });
-  assert.equal(back.headers.get('location'), SIGNED_IN_PATH);
+  assert.equal(back.headers.get('location'), `${APP}${SIGNED_IN_PATH}`);
   const cookies = back.headers.getSetCookie();
   const token = cookies.find((c) => c.startsWith(`${TOKEN_COOKIE}=`));
   const says = cookies.find((c) => c.startsWith(`${SIGNED_IN_COOKIE}=`));
@@ -305,7 +305,7 @@ function browserPage(answer = () => new Response('{}')) {
 
 function submitted(method) {
   const event = {
-    target: { method },
+    target: { getAttribute: () => method },
     submitter: null,
     stopped: false,
     preventDefault: () => (event.stopped = true),

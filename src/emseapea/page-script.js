@@ -22,7 +22,9 @@
  *     the last ten minutes. A renewal counts as using emseapea, so a page left
  *     open, or one that polls by itself, must not keep a sign-in alive. When
  *     somebody comes back to a page whose hour ran out, their first touch
- *     renews it. The line below is for when renewing is not possible.
+ *     renews it. Only the browser's own events count: a script's do not.
+ *     The line below is for when renewing is not possible, and for whenever a
+ *     call or a form was turned away.
  *   - Never sends a renewal key it first sent more than half a minute ago. An
  *     answer can be lost on the way back, and the same key again after
  *     emseapea's one-minute overlap means "somebody has a copy" there. So it
@@ -170,6 +172,8 @@ export const PAGE_SCRIPT = `(() => {
   let line;
   // Refused while the cookie was still there: a sign-in ended from outside.
   let refused = false;
+  // Something was not sent or not saved since: say so, even to an empty room.
+  let turnedAway = false;
 
   function build() {
     const box = document.createElement('div');
@@ -200,6 +204,7 @@ export const PAGE_SCRIPT = `(() => {
   function check() {
     const value = cookie(COOKIE);
     if (value && !refused) {
+      turnedAway = false;
       if (line) line.remove();
       const left = Number(value.split('.')[1]) * 1000 - Date.now();
       // Five minutes between tries: this clock may be wrong, and near the
@@ -210,12 +215,10 @@ export const PAGE_SCRIPT = `(() => {
       return;
     }
     if (renews()) {
-      // Nobody is here to read a line, or to be kept signed in.
-      if (!inUse() || asking) return;
-      if (Date.now() - lastAsked > MINUTE) {
-        renew();
-        return;
-      }
+      const due = inUse() && !asking && Date.now() - lastAsked > MINUTE;
+      if (due) renew();
+      // Nobody is here to be kept signed in, or it is on its way.
+      if (!turnedAway && (due || asking || !inUse())) return;
     }
     if (!document.body) return;
     line = line || build();
@@ -228,6 +231,7 @@ export const PAGE_SCRIPT = `(() => {
   function answered(value) {
     if (value !== 'ended') return;
     refused = signedIn();
+    turnedAway = true;
     check();
   }
 
@@ -263,24 +267,32 @@ export const PAGE_SCRIPT = `(() => {
   window.addEventListener('submit', (event) => {
     const by = event.submitter;
     const form = event.target;
-    const method = by && by.hasAttribute('formmethod') ? by.formMethod : form.method;
+    // Never form.method or form.requestSubmit: a field with that name replaces it.
+    const method =
+      by && by.hasAttribute('formmethod') ? by.formMethod : form.getAttribute('method');
     if (String(method).toLowerCase() !== 'post') return;
     // Held first: the cookie is back a moment before the form is sent again.
     if (!held.has(form) && signedIn()) return;
     event.preventDefault();
     event.stopImmediatePropagation();
     if (held.has(form)) return;
-    if (!renews()) return check();
+    // Sent by the page itself, with nobody there, it must not renew either.
+    if (!renews() || !inUse()) {
+      turnedAway = true;
+      return check();
+    }
     held.add(form);
     renew().then((came) => {
       held.delete(form);
       // Asked for again, so the app's own handlers see it once, now.
-      if (came) form.requestSubmit(by);
+      if (came) HTMLFormElement.prototype.requestSubmit.call(form, by);
     });
   }, true);
 
-  for (const type of ['pointerdown', 'keydown']) {
-    window.addEventListener(type, () => {
+  // A click too: a screen reader, voice control or a switch may send only that.
+  for (const type of ['pointerdown', 'keydown', 'click']) {
+    window.addEventListener(type, (event) => {
+      if (!event.isTrusted) return;
       lastUse = Date.now();
       if (!signedIn() || refused) check();
     }, { capture: true, passive: true });

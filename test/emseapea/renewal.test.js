@@ -24,6 +24,7 @@ import {
   PAGE_HEADER,
   PAGE_SCRIPT,
   RENEWS_COOKIE,
+  SIGN_IN_ENDED_HEADER,
   SIGNED_IN_COOKIE,
 } from '../../src/emseapea/page-script.js';
 import { RENEW_PATH } from '../../src/emseapea/signin.js';
@@ -352,7 +353,11 @@ function openPage({ left = 3600, renewal = () => 200, shared = {} } = {}) {
   const window = {
     fetch: async (input) => {
       sent.push(String(input));
-      if (input !== RENEW_PATH) return new Response('{}');
+      if (input !== RENEW_PATH) {
+        // The front door's answer to a marked call with no sign-in left.
+        const over = shared.ends <= shared.now / 1000;
+        return new Response('{}', { headers: over ? { [SIGN_IN_ENDED_HEADER]: 'ended' } : {} });
+      }
       const came = renewal();
       if (came === 'lost') throw new TypeError('Failed to fetch');
       if (came === 200 || came === 'keyless') shared.ends = shared.now / 1000 + 3600;
@@ -387,6 +392,7 @@ function openPage({ left = 3600, renewal = () => 200, shared = {} } = {}) {
     URL,
     Headers,
     Request,
+    HTMLFormElement: Form,
     XMLHttpRequest: class {
       open() {}
       send() {}
@@ -395,7 +401,9 @@ function openPage({ left = 3600, renewal = () => 200, shared = {} } = {}) {
   const settle = async () => {
     for (let i = 0; i < 5; i += 1) await new Promise((resolve) => setImmediate(resolve));
   };
+  const press = (type = 'keydown', isTrusted = true) => on[type]({ isTrusted });
   return {
+    press,
     window,
     document,
     navigator,
@@ -410,7 +418,7 @@ function openPage({ left = 3600, renewal = () => 200, shared = {} } = {}) {
       await settle();
     },
     async touch() {
-      on.keydown();
+      press();
       await settle();
     },
     settle,
@@ -418,6 +426,31 @@ function openPage({ left = 3600, renewal = () => 200, shared = {} } = {}) {
 }
 
 const ended = { left: -1 };
+
+/** A form that posts. Its fields' names hide its own properties, as a browser's do. */
+class Form {
+  constructor(fields = {}, sent = () => {}) {
+    Object.assign(this, { typed: 'a long note', times: 0, sent }, fields);
+  }
+  getAttribute(name) {
+    return name === 'method' ? 'POST' : null;
+  }
+  requestSubmit() {
+    this.times += 1;
+    this.sent();
+  }
+}
+/** Send a form as the browser does. True when the page's script held it back. */
+function send(page, form) {
+  let stopped = false;
+  page.on.submit({
+    target: form,
+    submitter: null,
+    preventDefault() {},
+    stopImmediatePropagation: () => (stopped = true),
+  });
+  return stopped;
+}
 
 test('the page renews in its last ten minutes while somebody is using it, and not before', async () => {
   const page = openPage();
@@ -473,7 +506,7 @@ test('coming back after the hour, the first touch renews it and no line is shown
 test('a call made after the hour waits for the renewal and is sent once', async () => {
   const page = openPage(ended);
   // The press that made the call, not waited for.
-  page.on.keydown();
+  page.press();
   await page.window.fetch('/save', { method: 'POST' });
   assert.deepEqual(page.sent, [RENEW_PATH, '/save']);
   assert.equal(page.body.children.length, 0);
@@ -485,13 +518,11 @@ test('a form sent after the hour is sent once renewed, and held when it cannot b
     [401, 0, 1],
   ]) {
     const page = openPage({ ...ended, renewal: () => status });
-    const form = { method: 'post', times: 0, requestSubmit: () => (form.times += 1) };
-    page.on.submit({
-      target: form,
-      submitter: null,
-      preventDefault() {},
-      stopImmediatePropagation() {},
-    });
+    const form = new Form();
+    page.press();
+    page.shared.ends = 0;
+    assert.equal(send(page, form), true);
+    page.shared.ends = status === 200 ? page.shared.now / 1000 + 3600 : 0;
     await page.settle();
     assert.equal(form.times, resent);
     assert.equal(page.body.children.length, lines);
@@ -501,25 +532,17 @@ test('a form sent after the hour is sent once renewed, and held when it cannot b
 test('Save pressed twice during one renewal is one save, and can be pressed again after', async () => {
   const page = openPage(ended);
   const ran = [];
-  const press = (form) => {
-    let stopped = false;
-    page.on.submit({
-      target: form,
-      submitter: null,
-      preventDefault() {},
-      stopImmediatePropagation: () => (stopped = true),
-    });
-    // What the page does next, unless it was held: the app's own handler.
-    if (!stopped) ran.push(form.name);
-  };
+  // What the page does next, unless it was held: the app's own handler.
+  const press = (form) => send(page, form) || ran.push(form.name);
   const form = (name) => {
-    const made = { name, method: 'post', requestSubmit: () => press(made) };
+    const made = new Form({ name }, () => press(made));
     return made;
   };
   const [note, rota] = [form('note'), form('rota')];
-  press(note);
+  page.press();
   // The stand-in answers at once; here the answer is still on its way.
   page.shared.ends = 0;
+  press(note);
   press(note);
   press(rota);
   // The browser has the new cookie before the page has read the answer.
@@ -531,6 +554,64 @@ test('Save pressed twice during one renewal is one save, and can be pressed agai
   assert.equal(page.renewals(), 1);
   press(note);
   assert.deepEqual(ran, ['note', 'rota', 'note']);
+});
+
+test('a press that arrives as a click alone renews, and a click made by a script does not', async () => {
+  const page = openPage(ended);
+  page.press('click', false);
+  page.press('keydown', false);
+  await page.settle();
+  assert.equal(page.renewals(), 0);
+  page.press('click');
+  await page.window.fetch('/save', { method: 'POST' });
+  assert.deepEqual(page.sent, [RENEW_PATH, '/save']);
+  assert.equal(page.body.children.length, 0);
+});
+
+test('a form the page sends by itself, with nobody there, renews nothing and keeps its text', async () => {
+  const page = openPage(ended);
+  const form = new Form();
+  for (let i = 0; i < 3; i += 1) {
+    assert.equal(send(page, form), true);
+    await page.after(5);
+  }
+  assert.equal(page.renewals(), 0);
+  assert.equal(form.times, 0);
+  assert.equal(form.typed, 'a long note');
+  assert.equal(page.body.children.length, 1);
+  // Somebody comes back: signed in again, and the form is theirs to send.
+  await page.touch();
+  assert.equal(page.renewals(), 1);
+  assert.equal(page.body.children.length, 0);
+  assert.equal(form.times, 0);
+  assert.equal(send(page, form), false);
+});
+
+test('a form with a field named method, or requestSubmit, is held and sent all the same', async () => {
+  const page = openPage(ended);
+  const form = new Form({ method: { value: 'cash' }, requestSubmit: { value: '' }, action: {} });
+  page.press();
+  page.shared.ends = 0;
+  assert.equal(send(page, form), true);
+  page.shared.ends = page.shared.now / 1000 + 3600;
+  await page.settle();
+  assert.equal(form.times, 1);
+});
+
+test('a refused call shows the line even with nobody there, until somebody comes back', async () => {
+  const page = openPage(ended);
+  await page.window.fetch('/poll');
+  assert.deepEqual(page.sent, ['/poll']);
+  assert.equal(page.body.children.length, 1);
+  await page.after(5);
+  assert.equal(page.body.children.length, 1);
+  assert.equal(page.renewals(), 0);
+  await page.touch();
+  assert.equal(page.renewals(), 1);
+  assert.equal(page.body.children.length, 0);
+  // It does not linger once signed in: the next hour ends without one.
+  await page.after(70);
+  assert.equal(page.body.children.length, 0);
 });
 
 test('when renewing is refused, or emseapea is away, the line is shown', async () => {

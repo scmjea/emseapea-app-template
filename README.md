@@ -214,6 +214,11 @@ nothing to build:
   Nothing was saved, so pressing Save again is safe. Nothing is sent again by
   itself.
 - A form that would `POST` and leave the page is held back until they sign in.
+  What was typed stays in it.
+- **A form or call your page sends by itself**, such as an autosave on a timer,
+  does not keep anybody signed in. With nobody at the page it is refused or held
+  back, the line is shown, and the next key, click or touch renews the sign-in.
+  A held form is not sent by itself afterwards.
 - **An app open to visitors:** somebody who was never signed in gets no script,
   and their calls reach `src/app.js` as before. Somebody whose sign-in ended is
   not turned into a visitor mid-page. Reloading makes them one.

@@ -410,7 +410,8 @@ export async function startSignIn(request, env, fetchImpl = fetch) {
   // Ties the callback to THIS browser's sign-in: a code delivered without the
   // matching cookie is somebody else's, and is refused below.
   const state = randomToken(16);
-  const returnTo = safeReturnTo(new URL(request.url).searchParams.get('return_to'), request);
+  const asked = new URL(request.url).searchParams.get('return_to');
+  const returnTo = returnAddress(asked, request) ? asked : '/';
 
   const authorize = new URL(endpoints.authorization);
   authorize.searchParams.set('response_type', 'code');
@@ -485,7 +486,9 @@ export async function completeSignIn(request, env, fetchImpl = fetch) {
   // A key left by an earlier sign-in is not this one's.
   if (!body[RENEWAL_KEY_FIELD]) forgetKey(headers);
   keepSession(headers, body, false);
-  headers.set('location', safeReturnTo(flow.get('returnTo'), request));
+  // Checked again: the cookie it came back in is the browser's to change.
+  const back = returnAddress(flow.get('returnTo'), request) ?? new URL('/', request.url);
+  headers.set('location', back.href);
   return new Response(null, { status: 302, headers });
 }
 
@@ -652,18 +655,23 @@ function callbackUriFor(request) {
   return new URL(CALLBACK_PATH, request.url).toString();
 }
 
-/** Where to go after signing in. Never off-site, and never to another host. */
-function safeReturnTo(value, request) {
+/**
+ * Where to go after signing in, or `undefined` for an address that is not a
+ * path on this app. Never off-site, and never to another host. Callers send the
+ * parsed address and not the text, so a browser reads what was checked here.
+ */
+function returnAddress(value, request) {
   const path = String(value ?? '');
   // A single leading slash only: `//evil.example` and `/\evil.example` are
   // both read by browsers as another host.
-  if (!/^\/[^/\\]/.test(path)) return '/';
+  if (!/^\/[^/\\]/.test(path)) return undefined;
   // A browser drops tabs and line breaks from an address, so one of them
   // between two slashes would hide the second from the line above.
-  if (/\p{Cc}/u.test(path)) return '/';
+  if (/\p{Cc}/u.test(path)) return undefined;
   // And the browser's own reading of it, whatever the lines above missed.
   const { origin } = new URL(request.url);
-  return new URL(path, origin).origin === origin ? path : '/';
+  const address = new URL(path, origin);
+  return address.origin === origin ? address : undefined;
 }
 
 /** URL-safe random, from the platform CSPRNG — never `Math.random`. */
