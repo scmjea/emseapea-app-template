@@ -19,7 +19,10 @@ jobs:
       # PR annotations, which is why `pull-requests: read` is no longer here.
       - name: Scan for committed secrets
         env:
+          # Moving the version: take the new sum from that release's checksums
+          # file, and copy gitleaks' rules into .gitleaks.toml again (checked below).
           GITLEAKS_VERSION: '8.21.2'
+          GITLEAKS_SHA256: 5bc41815076e6ed6ef8fbecc9d9b75bcae31f39029ceb55da08086315316e3ba
         run: |
           # `set -e` is load-bearing: without it a failed download leaves this
           # job green, and a secret scan that silently stopped scanning is
@@ -28,6 +31,7 @@ jobs:
           curl -sSfL \
             "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" \
             -o "$RUNNER_TEMP/gitleaks.tar.gz"
+          echo "$GITLEAKS_SHA256  $RUNNER_TEMP/gitleaks.tar.gz" | sha256sum -c -
           # Outside the checkout, so the second scan reads the app and not this.
           tar -xzf "$RUNNER_TEMP/gitleaks.tar.gz" -C "$RUNNER_TEMP" gitleaks
           gitleaks="$RUNNER_TEMP/gitleaks"
@@ -38,17 +42,39 @@ jobs:
           # gateway handle (emseapea D403); named here so nothing else is read.
           #
           # TWICE, because each reads what the other cannot (emseapea EMS-656).
-          # The history finds a secret that was committed and later removed. It
-          # is read as git prints it, and git prints nothing for what was added
-          # while completing a merge, or for a file with a NUL character in it.
+          # The history finds a secret that was committed and later removed. By
+          # itself git leaves out what was added while completing a merge (-m
+          # prints it) and files it takes for binary (--text prints them). --all
+          # is every branch, as it is when gitleaks is given no options.
           # The files are what Emseapea publishes, so they are read as they are.
+          # That run reads 10,000 bytes at a time and drops the rest of a file at
+          # the first piece that looks like an archive, so it cannot stand alone.
           # Both always run, so one log names everything there is to fix.
+          #
+          # --ignore-gitleaks-allow: a comment in the code cannot excuse a secret.
+          scan() { "$gitleaks" detect --source . --config .gitleaks.toml --ignore-gitleaks-allow --redact --verbose "$@"; }
           failed=0
-          "$gitleaks" detect --source . --config .gitleaks.toml --redact --verbose || failed=1
-          "$gitleaks" detect --no-git --source . --config .gitleaks.toml --redact --verbose || failed=1
+          scan --log-opts="--full-history --all --text -m" || failed=1
+          scan --no-git || failed=1
+          # .gitleaks.toml carries a copy of gitleaks' own rules. The program has
+          # them inside it, so the copy is compared with the version that just ran.
+          node -e '
+            const fs = require("fs");
+            const rules = (text, from) => text.slice(text.indexOf("\n[[rules]]", from) + 1);
+            const count = (text) => text.split("\n[[rules]]").length;
+            const file = fs.readFileSync(".gitleaks.toml", "latin1");
+            const copy = "\n" + rules(file, file.indexOf("GITLEAKS\u0027 OWN RULES, v"));
+            const own = "\n" + rules(fs.readFileSync(process.argv[1], "latin1"), 0);
+            if (count(copy) < 2 || count(copy) !== count(own) || !own.startsWith(copy)) {
+              console.log("The rules copied into .gitleaks.toml are not the ones in gitleaks " + process.env.GITLEAKS_VERSION + ". Copy them again.");
+              process.exit(1);
+            }
+            console.log("The " + (count(copy) - 1) + " rules copied from gitleaks are its own.");
+          ' "$gitleaks" || failed=1
           exit "$failed"
   semgrep:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     container:
       # Pinned by digest, as gitleaks is by version: what a scan reads and skips
       # changes between releases. The rules in p/default are still fetched fresh.
@@ -71,13 +97,50 @@ jobs:
       # off. It is made here and never committed: Emseapea refuses to publish an
       # app that has one. 0 is no size limit; the usual one skips above 1 MB.
       # --timeout-threshold 0 is the same for slow rules: by default, three rules
-      # too slow for a big file end the scan of it, and the job still passes.
+      # too slow for a big file end the scan of it.
+      #
+      # A SCAN THAT DID NOT FINISH FAILS. Semgrep passes when it gives up on a
+      # file, so its own list of what went wrong is read afterwards, also when it
+      # found something. Not --strict, which fails for valid code Semgrep can only
+      # partly read and does not say which file.
+      #
+      # EMSEAPEA'S OWN RULES RUN AGAIN with --disable-nosem, so a `nosemgrep`
+      # comment cannot excuse what .semgrep/ refuses. It still works for p/default.
       - name: Scan the code
         run: |
           set -eu
+          # Removed first: writing to a link would empty the file it points to.
+          rm -rf .semgrepignore
           : > .semgrepignore
-          semgrep scan --config p/default --config .semgrep/ --error \
-            --max-target-bytes 0 --timeout-threshold 0
+          out=$(mktemp -d)
+          scan() { semgrep scan --config .semgrep/ --error --max-target-bytes 0 --timeout 60 --timeout-threshold 0 "$@"; }
+          failed=0
+          scan --config p/default --json-output="$out/all.json" || failed=1
+          echo "Emseapea's own rules, with nosemgrep comments ignored:"
+          scan --disable-nosem --json-output="$out/own.json" || failed=1
+          # As ::error only when nothing was found: Emseapea shows a run's
+          # annotations in place of its findings.
+          jq -rs '
+            def esc: gsub("%"; "%25") | gsub("\r"; "%0D") | gsub("\n"; "%0A");
+            def prop: gsub(":"; "%3A") | gsub(","; "%2C");
+            if length != 2 or any(.[]; .errors == null) then error("a scan left no result") else . end
+            | (map(.results | length) | add) as $found
+            | [.[].errors[] | {
+                why: (.type | if type == "array" then .[0] else . end),
+                file: (.path // "" | esc),
+                line: (.type | if type == "array" then .[1][0].start.line else null end),
+                rule: (.rule_id // "every rule" | esc)
+              }] | unique[]
+            | if (.why | test("^(Timeout|Out of memory|Stack overflow|Too many matches|Internal matching error|Fatal error)"))
+                or ((.why | test("^(Syntax error|Lexical error|Other syntax error|AST builder error)$"))
+                  and (.file | test("[.]([cm]?[jt]s|[jt]sx)$"; "i")))
+              then (if $found == 0 then "::error file=\(.file | prop),title=The code scan did not finish::" else "NOT FINISHED: " end)
+                + "Semgrep did not finish \(.file) (\(.why), rule: \(.rule)), so it is not checked. Correct the file, or split it into smaller ones."
+              else "Not fully read: \(.file)" + (if .line then " from line \(.line)" else "" end) + " (\(.why))" end
+          ' "$out/all.json" "$out/own.json" > "$out/unfinished" || failed=1
+          cat "$out/unfinished"
+          if grep -qE '^(::error|NOT FINISHED)' "$out/unfinished"; then failed=1; fi
+          exit "$failed"
   template-tests:
     runs-on: ubuntu-latest
     permissions:
