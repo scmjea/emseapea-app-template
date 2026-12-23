@@ -16,6 +16,12 @@
  *
  * WHAT THE SCRIPT DOES:
  *
+ *   - Where emseapea offers it (D451), asks this app's own server for the next
+ *     hour while the page is IN USE: on screen, with a key, click or touch in
+ *     the last ten minutes. A renewal counts as using emseapea, so a page left
+ *     open, or one that polls by itself, must not keep a sign-in alive. When
+ *     somebody comes back to a page whose hour ran out, their first touch
+ *     renews it. The line below is for when renewing is not possible.
  *   - Marks the page's own background calls with `PAGE_HEADER`. The browser
  *     drops the sign-in cookie when it runs out, so such a call would arrive
  *     as a visitor's and the app's code would run for nobody. Marked, it is
@@ -23,12 +29,14 @@
  *     happened and pressing Save again is safe. The mark can only cause a
  *     refusal; it grants nothing, so it does not matter who sends it.
  *   - Watches `SIGNED_IN_COOKIE`, which says only that there is a sign-in.
- *     The token's own cookie stays `HttpOnly` and no script can read it.
+ *     The token's own cookie stays `HttpOnly` and no script can read it, and so
+ *     does the renewal key's.
  *   - Holds back a form that would POST and leave the page once the sign-in
  *     has ended, because the answer would replace what was typed.
  *
  * It never repeats a call by itself: only the person knows whether they still
- * want it.
+ * want it. A call made after the hour ran out waits for the renewal first, so
+ * it is sent once. (`XMLHttpRequest` cannot wait; its first try is refused.)
  */
 
 /** Where the front door serves the script. */
@@ -44,7 +52,8 @@ export const SIGN_IN_ENDED_HEADER = 'x-emseapea-signin';
 
 /**
  * Present exactly as long as the token's cookie is, and readable by the page.
- * It holds the word "yes": no token, no name, nothing about the person.
+ * It holds "yes", or "renews." and the second this token ends where it can be
+ * renewed: no token, no key, no name, nothing about the person.
  */
 export const SIGNED_IN_COOKIE = '__Host-emseapea_signed_in';
 
@@ -62,7 +71,43 @@ export const PAGE_SCRIPT = `(() => {
   const ENDED = '${SIGN_IN_ENDED_HEADER}';
   const SIGN_IN = '/auth/emseapea/signin?return_to=${SIGNED_IN_PATH}';
 
-  const signedIn = () => document.cookie.split(';').some((c) => c.trim().startsWith(COOKIE));
+  const RENEW = '/auth/emseapea/renew';
+  const MINUTE = 60 * 1000;
+
+  // Whether this page may still renew. Kept here because the cookie that says
+  // so goes when the token does.
+  let renews = false;
+  let lastUse = Date.now();
+  let lastAsked = 0;
+  let asking;
+
+  /** The cookie's value, or '' once the sign-in has ended. */
+  function state() {
+    const found = document.cookie.split(';').find((c) => c.trim().startsWith(COOKIE));
+    const value = found ? found.trim().slice(COOKIE.length) : '';
+    if (value) renews = value.startsWith('renews.');
+    return value;
+  }
+  const signedIn = () => state() !== '';
+  const inUse = () =>
+    document.visibilityState === 'visible' && Date.now() - lastUse < 10 * MINUTE;
+
+  /** Ask for the next hour. One at a time; true when it came. */
+  function renew() {
+    if (asking) return asking;
+    lastAsked = Date.now();
+    asking = realFetch
+      .call(window, RENEW, { method: 'POST', headers: { [HEADER]: 'signed-in' } })
+      .then((response) => {
+        if (response.ok) refused = false;
+        // Said no, as opposed to could not be asked: only a sign-in helps now.
+        else if (response.status < 500) renews = false;
+        return response.ok && signedIn();
+      })
+      .catch(() => false)
+      .finally(() => { asking = undefined; check(); });
+    return asking;
+  }
   const ours = (url) => {
     try {
       return new URL(url, document.baseURI).origin === location.origin;
@@ -71,6 +116,7 @@ export const PAGE_SCRIPT = `(() => {
     }
   };
 
+  const realFetch = window.fetch;
   let line;
   // Refused while the cookie was still there: a sign-in ended from outside.
   let refused = false;
@@ -102,9 +148,22 @@ export const PAGE_SCRIPT = `(() => {
   }
 
   function check() {
-    if (signedIn() && !refused) {
+    const value = state();
+    if (value && !refused) {
       if (line) line.remove();
+      const left = Number(value.split('.')[1]) * 1000 - Date.now();
+      // Five minutes between tries: this clock may be wrong, and near the
+      // 24-hour limit a new token ends no later than the old one.
+      if (renews && left < 10 * MINUTE && inUse() && Date.now() - lastAsked > 5 * MINUTE) renew();
       return;
+    }
+    if (renews) {
+      // Nobody is here to read a line, or to be kept signed in.
+      if (!inUse() || asking) return;
+      if (Date.now() - lastAsked > MINUTE) {
+        renew();
+        return;
+      }
     }
     if (!document.body) return;
     line = line || build();
@@ -120,12 +179,12 @@ export const PAGE_SCRIPT = `(() => {
     check();
   }
 
-  const realFetch = window.fetch;
   window.fetch = async function (input, init) {
     const request = input instanceof Request;
     if (!ours(request ? input.url : input)) return realFetch.call(window, input, init);
     const headers = new Headers((init && init.headers) || (request ? input.headers : undefined));
     headers.set(HEADER, 'signed-in');
+    if (!signedIn() && renews && inUse()) await renew();
     const response = await realFetch.call(window, input, { ...init, headers });
     answered(response.headers.get(ENDED));
     return response;
@@ -153,9 +212,21 @@ export const PAGE_SCRIPT = `(() => {
     if (String(method).toLowerCase() !== 'post' || signedIn()) return;
     event.preventDefault();
     event.stopImmediatePropagation();
-    check();
+    const form = event.target;
+    if (!renews) check();
+    // Asked for again, so the app's own handlers see it once, now.
+    else renew().then((came) => { if (came) form.requestSubmit(by); });
   }, true);
 
+  for (const type of ['pointerdown', 'keydown']) {
+    window.addEventListener(type, () => {
+      lastUse = Date.now();
+      if (!signedIn() || refused) check();
+    }, { capture: true, passive: true });
+  }
+
+  // Read now: the cookie may be gone by the time anything else asks.
+  state();
   document.addEventListener('DOMContentLoaded', check);
   document.addEventListener('visibilitychange', check);
   window.addEventListener('pageshow', check);

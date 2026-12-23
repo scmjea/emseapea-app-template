@@ -188,16 +188,21 @@ origin. What that costs:
 - **The token is in the browser** for as long as it is valid (about an hour).
   `HttpOnly` keeps script out, `Secure` keeps it off plaintext HTTP, and
   `__Host-` stops a neighbouring host on the same parent domain writing it.
-- **No refresh token.** Nothing long-lived is stored anywhere; when the token
-  expires the app sends the person back through sign-in — one redirect, which
+- **No refresh token.** Where emseapea offers one, a renewal key is kept in a
+  third `HttpOnly` cookie: 24 hours at most, for this app only. Otherwise, when
+  the token expires the app sends the person back through sign-in — one redirect, which
   they do not see while their emseapea sign-in lasts (8 hours idle, 24 at most).
 - **No server-side session, so no way to end one from here** beyond clearing
   the cookie and revoking the token at sign-out.
 
 ### When a sign-in ends on an open page
 
-A sign-in lasts about an hour. When it ends, the page shows one line, *Your
-sign-in has ended*, with **Sign in again**. That opens a new tab; the page and
+A sign-in lasts about an hour. Where emseapea has renewal switched on, the app's
+own server asks for the next hour while somebody is using the page, and they
+notice nothing. That stops 24 hours after they signed in to emseapea, or when
+they sign out of it, are removed, or may no longer open this app.
+
+Otherwise, when it ends, the page shows one line, *Your sign-in has ended*, with **Sign in again**. That opens a new tab; the page and
 what was typed stay where they are. There is nothing to build:
 
 - The front door adds one script to the `<head>` of an HTML page it serves to
@@ -212,6 +217,9 @@ what was typed stay where they are. There is nothing to build:
   not turned into a visitor mid-page. Reloading makes them one.
 - Not covered: a form sent from script with `form.submit()`, `sendBeacon`,
   WebSockets, and calls from a web worker.
+
+- **The renewal key is not yours to use.** It is in its own cookie, taken off
+  the request before `src/app.js` or a file in `public/` is asked for.
 
 A page's own code should keep what was typed when a save answers `401`.
 
