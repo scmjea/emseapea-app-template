@@ -31,7 +31,11 @@
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import worker from './worker.js';
-import { verifyViewer } from '../../src/emseapea/signin.js';
+import {
+  discoverEndpoints,
+  DISCOVERY_KEPT_FOR_MS,
+  verifyViewer,
+} from '../../src/emseapea/signin.js';
 
 /** Obvious placeholders. Nothing here is, or resembles, a real credential. */
 const ENV = {
@@ -190,6 +194,86 @@ test('AC3: the viewer is checked at the endpoint the DOCUMENT names, not at the 
   // The gateway is not in this app's path for its own data, so it must not be
   // in the path of the check either.
   assert.equal(gatewayCalls().length, 0);
+});
+
+// ── The discovery document is kept; the answer about a person is not (D439) ─
+
+const askedFor = (url) => calls.filter((c) => c.url === url).length;
+
+/** Runs `body` with a clock it can move forward. */
+async function withClock(body) {
+  const realNow = Date.now;
+  let now = realNow();
+  Date.now = () => now;
+  try {
+    await body((ms) => {
+      now += ms;
+    });
+  } finally {
+    Date.now = realNow;
+  }
+}
+
+test('two page views ask for the discovery document once, and who is looking twice', async () => {
+  await worker.fetch(get('/', forged(GOOD_TOKEN)), ENV);
+  await worker.fetch(get('/', forged(GOOD_TOKEN)), ENV);
+  assert.equal(askedFor(DISCOVERY), 1);
+  assert.equal(askedFor(USERINFO), 2);
+});
+
+test('a session emseapea ends is refused on the next request, kept document or not', async () => {
+  let ended = false;
+  stubControlPlane({
+    userinfo: () =>
+      ended ? jsonResponse({ error: 'invalid_token' }, 401) : jsonResponse(A_REAL_PERSON),
+  });
+  assert.equal((await worker.fetch(get('/', forged(GOOD_TOKEN)), ENV)).status, 200);
+  ended = true;
+  assert.equal((await worker.fetch(get('/', forged(GOOD_TOKEN)), ENV)).status, 401);
+  assert.equal(askedFor(DISCOVERY), 1);
+});
+
+test('the discovery document is asked for again at five minutes', async () => {
+  await withClock(async (forward) => {
+    await worker.fetch(get('/', forged(GOOD_TOKEN)), ENV);
+    forward(DISCOVERY_KEPT_FOR_MS - 1);
+    await worker.fetch(get('/', forged(GOOD_TOKEN)), ENV);
+    assert.equal(askedFor(DISCOVERY), 1);
+    forward(1);
+    await worker.fetch(get('/', forged(GOOD_TOKEN)), ENV);
+    assert.equal(askedFor(DISCOVERY), 2);
+  });
+});
+
+test('a discovery document that could not be read is not kept', async () => {
+  const good = () =>
+    jsonResponse({
+      authorization_endpoint: 'https://endpoints.example/api/auth/mcp/authorize',
+      token_endpoint: 'https://endpoints.example/api/auth/mcp/token',
+      userinfo_endpoint: USERINFO,
+    });
+  // Refused, then answered with no endpoints, then right.
+  const answers = [() => jsonResponse({ error: 'boom' }, 500), () => jsonResponse({}), good];
+  stubControlPlane({ discovery: () => answers.shift()() });
+  assert.equal((await worker.fetch(get('/', forged(GOOD_TOKEN)), ENV)).status, 503);
+  assert.equal((await worker.fetch(get('/', forged(GOOD_TOKEN)), ENV)).status, 503);
+  assert.equal((await worker.fetch(get('/', forged(GOOD_TOKEN)), ENV)).status, 200);
+  assert.equal(askedFor(DISCOVERY), 3);
+});
+
+test('each emseapea address keeps its own document', async () => {
+  const asked = [];
+  const fetchImpl = async (url) => {
+    asked.push(String(url));
+    const { origin } = new URL(String(url));
+    return jsonResponse({ authorization_endpoint: `${origin}/a`, token_endpoint: `${origin}/t` });
+  };
+  const at = (EMSEAPEA_URL) => discoverEndpoints({ EMSEAPEA_URL }, fetchImpl);
+  assert.equal((await at('https://one.example')).token, 'https://one.example/t');
+  assert.equal((await at('https://two.example')).token, 'https://two.example/t');
+  // The same address with a trailing slash is the same address.
+  assert.equal((await at('https://one.example/')).token, 'https://one.example/t');
+  assert.equal(asked.length, 2);
 });
 
 // ── The third answer ───────────────────────────────────────────────────────
