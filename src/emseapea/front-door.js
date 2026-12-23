@@ -12,10 +12,25 @@
  * src/front-end.js with its Content-Security-Policy), if the request names
  * one; then the request is the app's (src/app.js), which is handed what was
  * found out about the viewer. Every response leaves with the security headers.
+ *
+ * A page served to somebody signed in also gets the "Sign in again" line's
+ * script (page-script.js). A background call from such a page whose sign-in
+ * has since ended is refused here, before the app's code. A visitor who never
+ * signed in gets neither: their pages and calls reach the app as they always
+ * did.
  */
 import { serveFrontEnd } from '../front-end.js';
 import { signInConfigured } from './env.js';
 import { withSecurityHeaders } from './headers.js';
+import {
+  PAGE_HEADER,
+  PAGE_SCRIPT_PATH,
+  pageScript,
+  SIGN_IN_ENDED_HEADER,
+  SIGNED_IN_PATH,
+  withoutValidators,
+  withPageScript,
+} from './page-script.js';
 import { json, page } from './shell.js';
 import {
   CALLBACK_PATH,
@@ -23,6 +38,8 @@ import {
   refuseUnverified,
   SIGNIN_PATH,
   SIGNOUT_PATH,
+  signedInHere,
+  signInEnded,
   signOut,
   startSignIn,
   verifyViewer,
@@ -72,17 +89,47 @@ async function answer(app, request, env, ctx) {
      * signed-in request, and in an app reaching its system through a prepared
      * account that is the whole of the data.
      */
+    // Two fixed answers that say nothing about anybody, so nobody is checked.
+    if (pathname === PAGE_SCRIPT_PATH) return pageScript();
+    if (pathname === SIGNED_IN_PATH) {
+      return page(new Headers(), 200, 'You are signed in. Go back to your other tab.');
+    }
     const seen = await verifyViewer(request, env);
+    /**
+     * The browser drops the token's cookie when it runs out, so a call from a
+     * page that was signed in arrives as `anonymous`, and the app would answer
+     * a visitor. Only a call the page's own script marked is refused: an
+     * unmarked one is a visitor's, and is the app's to answer.
+     */
+    if (
+      request.headers.has(PAGE_HEADER) &&
+      (seen.outcome === 'anonymous' || seen.outcome === 'refused')
+    ) {
+      return signInEnded();
+    }
     const refusal = refuseUnverified(seen);
     if (refusal) return refusal;
     // EMS-578 (D409): a page, stylesheet or image from public/, only ever
     // after the check above, and before the app's own routes.
+    const withLine = seen.outcome === 'verified' && signedInHere(request);
     const file = await serveFrontEnd(request, env);
-    if (file) return file;
+    if (file) {
+      if (withLine) return withPageScript(file);
+      return isPage(file) && signInConfigured(env) ? withoutValidators(file) : file;
+    }
     const res = await app.fetch(request, env, { viewer: seen, ctx });
     if (!(res instanceof Response)) return json({ error: 'This app answered with nothing.' }, 500);
-    return res;
+    const answer = withLine ? withPageScript(res) : res;
+    if (!answer.headers.has(SIGN_IN_ENDED_HEADER)) return answer;
+    // The front door's word alone: with it, a page knows the app's code never ran.
+    const own = new Response(answer.body, answer);
+    own.headers.delete(SIGN_IN_ENDED_HEADER);
+    return own;
   } catch (e) {
     return json({ error: e instanceof Error ? e.message : 'Something went wrong.' }, 500);
   }
+}
+
+function isPage(response) {
+  return /^text\/html\b/i.test(response.headers.get('content-type') ?? '');
 }
