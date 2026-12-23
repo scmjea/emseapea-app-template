@@ -82,6 +82,9 @@
  *     origin can act as the person for up to an hour. `HttpOnly` keeps script
  *     out, `Secure` keeps it off plaintext HTTP, and the `__Host-` prefix stops
  *     a neighbouring host on the same parent domain from writing it.
+ *   - **A second cookie says only that there is a sign-in.** It holds the word
+ *     "yes", lives exactly as long, and the page's script may read it, so a
+ *     page can tell that the sign-in has ended (page-script.js).
  *   - **No refresh token.** We do not ask for `offline_access`, so nothing
  *     long-lived is stored anywhere. The cookie expires when the token does
  *     (about an hour) and the person signs in again — one redirect.
@@ -141,7 +144,8 @@
  * says WHERE to ask, is kept in memory for a few minutes (`discoverEndpoints`).
  */
 import { PERSON_HEADER, signInConfigured } from './env.js';
-import { page } from './shell.js';
+import { SIGN_IN_ENDED_HEADER, SIGNED_IN_COOKIE } from './page-script.js';
+import { json, page } from './shell.js';
 
 /**
  * The callback path. Fixed by emseapea, NOT chosen here: the control plane
@@ -438,6 +442,8 @@ export async function completeSignIn(request, env, fetchImpl = fetch) {
   // in again rather than making a call that is refused upstream.
   const lifetime = Math.min(Math.max(Number(body.expires_in) || 3600, 60), 86_400);
   setCookie(headers, PERSON_COOKIE, String(body.access_token), lifetime);
+  // Readable by the page, unlike the one above: it is not the token.
+  headers.append('set-cookie', `${SIGNED_IN_COOKIE}=yes; ${COOKIE_SHAPE}; Max-Age=${lifetime}`);
   headers.set('location', safeReturnTo(flow.get('returnTo')));
   return new Response(null, { status: 302, headers });
 }
@@ -454,7 +460,7 @@ export async function completeSignIn(request, env, fetchImpl = fetch) {
 export async function signOut(request, env, fetchImpl = fetch) {
   const token = cookieValue(request, PERSON_COOKIE);
   const headers = new Headers({ location: '/' });
-  clearCookie(headers, PERSON_COOKIE);
+  clearSession(headers);
   if (token && signInConfigured(env)) {
     try {
       const endpoints = await discoverEndpoints(env, fetchImpl);
@@ -534,12 +540,35 @@ function cookieValue(request, name) {
 }
 
 /** `__Host-` requires exactly this shape: Secure, Path=/, and no Domain. */
+const COOKIE_SHAPE = 'Path=/; Secure; SameSite=Lax';
+
 function setCookie(headers, name, value, maxAgeSeconds) {
   headers.append(
     'set-cookie',
-    `${name}=${encodeURIComponent(value)}; Path=/; HttpOnly; Secure; SameSite=Lax; ` +
-      `Max-Age=${maxAgeSeconds}`,
+    `${name}=${encodeURIComponent(value)}; ${COOKIE_SHAPE}; HttpOnly; Max-Age=${maxAgeSeconds}`,
   );
+}
+
+/** The token's cookie and the one that says it is there, always together. */
+function clearSession(headers) {
+  clearCookie(headers, PERSON_COOKIE);
+  clearCookie(headers, SIGNED_IN_COOKIE);
+}
+
+/** Whether this browser was signed in by this app, as opposed to a caller that
+ *  sent a token in the header, which has no page to put a line on. */
+export function signedInHere(request) {
+  return !request.headers.get(PERSON_HEADER) && cookieValue(request, SIGNED_IN_COOKIE) === 'yes';
+}
+
+/**
+ * The refusal of a background call from a page whose sign-in has ended. JSON
+ * and a header the page's script knows. Given before the app's code runs.
+ */
+export function signInEnded() {
+  const headers = new Headers({ [SIGN_IN_ENDED_HEADER]: 'ended' });
+  clearSession(headers);
+  return json({ error: 'Your sign-in has ended. Sign in again.' }, 401, headers);
 }
 
 function clearCookie(headers, name) {
@@ -659,7 +688,7 @@ export function refuseUnverified(seen) {
     // and leaving it in place means the browser presents it again on every
     // request from here until it expires.
     const headers = new Headers();
-    clearCookie(headers, PERSON_COOKIE);
+    clearSession(headers);
     return page(
       headers,
       401,
