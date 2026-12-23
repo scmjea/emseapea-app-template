@@ -279,7 +279,20 @@ test('emseapea refusing to issue a token leaves no session behind', async () => 
 });
 
 test('return_to cannot be turned into an open redirect', async () => {
-  for (const hostile of ['//evil.example', '/\\evil.example', 'https://evil.example']) {
+  for (const hostile of [
+    '//evil.example',
+    '/\\evil.example',
+    'https://evil.example',
+    // A browser drops these from an address, which leaves two slashes.
+    '/\t/evil.example',
+    '/\n/evil.example',
+    '/\r/evil.example',
+    '/\r\n/evil.example',
+    '/\t\\evil.example',
+    '\t//evil.example',
+    '/\0/evil.example',
+    '/\x7f/evil.example',
+  ]) {
     const started = await worker.fetch(
       get(`/auth/emseapea/signin?return_to=${encodeURIComponent(hostile)}`),
       ENV,
@@ -292,7 +305,32 @@ test('return_to cannot be turned into an open redirect', async () => {
       }),
       ENV,
     );
-    assert.equal(back.headers.get('location'), '/', hostile);
+    assert.equal(back.headers.get('location'), new URL('/', CALLBACK).href, hostile);
+  }
+});
+
+test('a return_to that is still encoded once read stays on this app', async () => {
+  for (const path of [
+    '/%09/evil.example',
+    '/%2F/evil.example',
+    '/%5Cevil.example',
+    '/%0d%0a/x',
+    '/x?next=//evil.example#//evil.example',
+  ]) {
+    const started = await worker.fetch(
+      get(`/auth/emseapea/signin?return_to=${encodeURIComponent(path)}`),
+      ENV,
+    );
+    const flow = new URLSearchParams(cookieValueOf(started, '__Host-emseapea_flow'));
+    const back = await worker.fetch(
+      new Request(`${CALLBACK}?code=c&state=${encodeURIComponent(flow.get('state'))}`, {
+        headers: { cookie: `__Host-emseapea_flow=${encodeURIComponent(flow.toString())}` },
+      }),
+      ENV,
+    );
+    const location = back.headers.get('location');
+    // The whole address, so nothing is left for a browser to read its own way.
+    assert.equal(location, new URL(CALLBACK).origin + path);
   }
 });
 
@@ -306,7 +344,26 @@ test('a same-origin return_to is honoured, so sign-in returns you where you were
     }),
     ENV,
   );
-  assert.equal(back.headers.get('location'), '/me/google-files');
+  assert.equal(back.headers.get('location'), new URL('/me/google-files', CALLBACK).href);
+});
+
+test('a path that tidies itself into two slashes is still sent as an address on this app', async () => {
+  for (const path of ['/.//evil.example', '/a/..//evil.example']) {
+    const started = await worker.fetch(
+      get(`/auth/emseapea/signin?return_to=${encodeURIComponent(path)}`),
+      ENV,
+    );
+    const flow = cookieValueOf(started, '__Host-emseapea_flow');
+    const state = new URLSearchParams(flow).get('state');
+    const back = await worker.fetch(
+      new Request(`${CALLBACK}?code=c&state=${encodeURIComponent(state)}`, {
+        headers: { cookie: `__Host-emseapea_flow=${encodeURIComponent(flow)}` },
+      }),
+      ENV,
+    );
+    const { origin } = new URL(CALLBACK);
+    assert.equal(back.headers.get('location'), `${origin}//evil.example`);
+  }
 });
 
 // ── What the session is FOR ────────────────────────────────────────────────

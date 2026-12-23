@@ -85,9 +85,11 @@
  *   - **A second cookie says only that there is a sign-in.** It holds the word
  *     "yes", lives exactly as long, and the page's script may read it, so a
  *     page can tell that the sign-in has ended (page-script.js).
- *   - **No refresh token.** We do not ask for `offline_access`, so nothing
- *     long-lived is stored anywhere. The cookie expires when the token does
- *     (about an hour) and the person signs in again — one redirect.
+ *   - **No refresh token.** We do not ask for `offline_access`. The cookie
+ *     expires when the token does (about an hour) and the person signs in
+ *     again — one redirect.
+ *   - **A renewal key, where emseapea offers one** (emseapea D451), in a third
+ *     cookie. See RENEWING WITHOUT LEAVING THE PAGE below.
  *   - **Sessions do not survive a token expiry, and cannot be revoked from
  *     here.** Signing out clears the cookie and hands the token back to the
  *     control plane's revocation endpoint, which is as close to a server-side
@@ -142,9 +144,40 @@
  * is to verify once per request at the front door — which is what
  * front-door.js does — and not to skip it. The discovery document, which only
  * says WHERE to ask, is kept in memory for a few minutes (`discoverEndpoints`).
+ *
+ * ---------------------------------------------------------------------------
+ * RENEWING WITHOUT LEAVING THE PAGE (emseapea EMS-672, D451).
+ * ---------------------------------------------------------------------------
+ * Where the discovery document names a renewal address, this app asks for a
+ * renewal key when somebody signs in, and trades it for the next hour's token
+ * from its own server while they stay on the page. Emseapea asks again each
+ * time whether they are still signed in there and may still open this app, and
+ * no key works past 24 hours from that sign-in. Where it names none, nothing
+ * here runs and the page says "Sign in again" instead.
+ *
+ * THE KEY IS NOT THE APP'S. Its cookie is taken off the request before
+ * src/app.js or the front end is asked (`withoutRenewalKey`), it is never on
+ * `viewer`, never in an answer's body and never in a log line. The token is
+ * handed to the app; a key that could make tokens for a day is not.
+ *
+ * SPENT ONCE. Every renewal brings the next key. Another tab renewing in the
+ * same minute gets a token and no key, and this app then keeps the cookie it
+ * has, which the other tab's answer has already replaced.
+ *
+ * A LOST ANSWER MUST NOT LOOK LIKE A THEFT. Emseapea ends everything when a
+ * spent key comes back after that minute, because it means somebody has a copy.
+ * If the answer to a renewal never arrives, this browser is left holding a
+ * spent key. So each key is kept with a random name the page can read, and the
+ * page never sends a key it first sent more than half a minute ago
+ * (page-script.js).
  */
 import { PERSON_HEADER, signInConfigured } from './env.js';
-import { SIGN_IN_ENDED_HEADER, SIGNED_IN_COOKIE } from './page-script.js';
+import {
+  PAGE_HEADER,
+  RENEWS_COOKIE,
+  SIGN_IN_ENDED_HEADER,
+  SIGNED_IN_COOKIE,
+} from './page-script.js';
 import { json, page } from './shell.js';
 
 /**
@@ -174,6 +207,14 @@ const PERSON_COOKIE = '__Host-emseapea_person';
  */
 const FLOW_COOKIE = '__Host-emseapea_flow';
 const FLOW_TTL_SECONDS = 600;
+/** The renewal key. `HttpOnly`, and taken off the request before the app. */
+const RENEWAL_COOKIE = '__Host-emseapea_renewal';
+/** What emseapea calls the key and its life: asked for and answered under the
+ *  same name (D451). */
+const RENEWAL_KEY_FIELD = 'emseapea_renewal_key';
+const RENEWAL_KEY_LIFE_FIELD = 'emseapea_renewal_key_expires_in';
+/** The longest an emseapea sign-in lasts. */
+const DAY_SECONDS = 86_400;
 
 /**
  * The token this request CLAIMS to carry: the inbound header first, then this
@@ -262,6 +303,8 @@ export async function discoverEndpoints(env, fetchImpl = fetch) {
      * true of.
      */
     userinfo: meta.userinfo_endpoint ? String(meta.userinfo_endpoint) : undefined,
+    /** D451. Absent wherever emseapea has renewal switched off. */
+    renewal: meta.emseapea_renewal_endpoint ? String(meta.emseapea_renewal_endpoint) : undefined,
   });
   byIssuer.set(issuer, { endpoints, readAt: Date.now() });
   discovered.set(fetchImpl, byIssuer);
@@ -367,7 +410,8 @@ export async function startSignIn(request, env, fetchImpl = fetch) {
   // Ties the callback to THIS browser's sign-in: a code delivered without the
   // matching cookie is somebody else's, and is refused below.
   const state = randomToken(16);
-  const returnTo = safeReturnTo(new URL(request.url).searchParams.get('return_to'));
+  const asked = new URL(request.url).searchParams.get('return_to');
+  const returnTo = returnAddress(asked, request) ? asked : '/';
 
   const authorize = new URL(endpoints.authorization);
   authorize.searchParams.set('response_type', 'code');
@@ -429,6 +473,7 @@ export async function completeSignIn(request, env, fetchImpl = fetch) {
       redirect_uri: callbackUriFor(request),
       client_id: String(env.EMSEAPEA_CLIENT_ID),
       code_verifier: verifier,
+      ...(endpoints.renewal ? { [RENEWAL_KEY_FIELD]: 'true' } : {}),
     }).toString(),
   });
   const body = (await res.json().catch(() => undefined)) ?? {};
@@ -438,18 +483,126 @@ export async function completeSignIn(request, env, fetchImpl = fetch) {
     return page(headers, 401, 'Emseapea would not issue a token for this sign-in.');
   }
 
-  // The cookie outlives the token by nothing: when it goes, the person signs
-  // in again rather than making a call that is refused upstream.
-  const lifetime = Math.min(Math.max(Number(body.expires_in) || 3600, 60), 86_400);
-  setCookie(headers, PERSON_COOKIE, String(body.access_token), lifetime);
-  // Readable by the page, unlike the one above: it is not the token.
-  headers.append('set-cookie', `${SIGNED_IN_COOKIE}=yes; ${COOKIE_SHAPE}; Max-Age=${lifetime}`);
-  headers.set('location', safeReturnTo(flow.get('returnTo')));
+  // A key left by an earlier sign-in is not this one's.
+  if (!body[RENEWAL_KEY_FIELD]) forgetKey(headers);
+  keepSession(headers, body, false);
+  // Checked again: the cookie it came back in is the browser's to change.
+  const back = returnAddress(flow.get('returnTo'), request) ?? new URL('/', request.url);
+  headers.set('location', back.href);
   return new Response(null, { status: 302, headers });
 }
 
 /**
- * Sign out: drop the cookie, and hand the token back.
+ * Put a new token, and the key that came with it, in this browser.
+ *
+ * Neither cookie outlives what is in it, so nothing here is kept past the 24
+ * hours: when the token's goes, the person signs in again rather than making a
+ * call that is refused upstream. `renews` is whether this browser already
+ * holds a key, for an answer that brings none.
+ */
+function keepSession(headers, body, renews) {
+  const lifetime = secondsOf(body.expires_in, 3600);
+  const key = body[RENEWAL_KEY_FIELD];
+  setCookie(headers, PERSON_COOKIE, String(body.access_token), lifetime);
+  if (key) {
+    const keyLife = secondsOf(body[RENEWAL_KEY_LIFE_FIELD], DAY_SECONDS);
+    setCookie(headers, RENEWAL_COOKIE, String(key), keyLife);
+    // A name for it, random and not made from it.
+    setReadableCookie(headers, RENEWS_COOKIE, randomToken(9), keyLife);
+  }
+  // Readable by the page, unlike the two above, and so neither of them: only
+  // when this token ends, so the page's script knows when to ask for the next.
+  const says =
+    key || renews ? `renews.${Math.floor(Date.now() / 1000) + lifetime}` : 'yes';
+  setReadableCookie(headers, SIGNED_IN_COOKIE, says, lifetime);
+}
+
+/** The key and its name, always together. */
+function forgetKey(headers) {
+  clearCookie(headers, RENEWAL_COOKIE);
+  clearCookie(headers, RENEWS_COOKIE);
+}
+
+/** A life emseapea gave, in whole seconds, never past a day. */
+function secondsOf(value, otherwise) {
+  const seconds = Number(value ?? otherwise);
+  if (!Number.isFinite(seconds)) return otherwise;
+  return Math.min(Math.max(Math.floor(seconds), 0), DAY_SECONDS);
+}
+
+/** The path the page's script asks for the next hour. */
+export const RENEW_PATH = '/auth/emseapea/renew';
+
+/**
+ * Trade this browser's renewal key for the next token, for the page's script.
+ *
+ * Only a POST carrying the script's own header: another site's page cannot
+ * send that header here, and the cookie is `SameSite=Lax`. The answer says
+ * whether it worked and nothing else; the token and key are in `HttpOnly`
+ * cookies.
+ *
+ * The key is dropped when emseapea says no, whether to the key or to the person
+ * opening this app. When emseapea could not be asked it is kept, for the page's
+ * one more try.
+ */
+export async function renewSession(request, env, fetchImpl = fetch) {
+  const headers = new Headers({ 'cache-control': 'no-store' });
+  const answer = (renewed, status) => json({ renewed }, status, headers);
+  if (request.method !== 'POST') return answer(false, 405);
+  if (!request.headers.has(PAGE_HEADER)) return answer(false, 403);
+  const key = cookieValue(request, RENEWAL_COOKIE);
+  if (!key) return answer(false, 401);
+
+  let res;
+  let body;
+  try {
+    const endpoints = await discoverEndpoints(env, fetchImpl);
+    if (!endpoints.renewal) {
+      // Switched off since this key was given: it will not work again.
+      forgetKey(headers);
+      return answer(false, 401);
+    }
+    res = await fetchImpl(endpoints.renewal, {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' },
+      body: new URLSearchParams({
+        client_id: String(env.EMSEAPEA_CLIENT_ID),
+        [RENEWAL_KEY_FIELD]: key,
+      }).toString(),
+    });
+    body = (await res.json().catch(() => undefined)) ?? {};
+  } catch {
+    return answer(false, 503);
+  }
+  if (res.status === 400 || res.status === 403 || res.status === 404) {
+    forgetKey(headers);
+    return answer(false, 401);
+  }
+  if (!res.ok || !body.access_token) return answer(false, 503);
+  keepSession(headers, body, true);
+  return answer(true, 200);
+}
+
+/**
+ * The request as the app may see it: without the renewal key. The same object
+ * when there is none to take off.
+ */
+export function withoutRenewalKey(request) {
+  const cookies = request.headers.get('cookie') ?? '';
+  if (!cookies.includes(RENEWAL_COOKIE)) return request;
+  const headers = new Headers(request.headers);
+  const kept = cookies
+    .split(';')
+    .filter((part) => part.split('=')[0].trim() !== RENEWAL_COOKIE)
+    .join(';')
+    .trim();
+  if (kept) headers.set('cookie', kept);
+  else headers.delete('cookie');
+  return new Request(request, { headers });
+}
+
+/**
+ * Sign out: drop the cookies, and hand the token and the renewal key back.
  *
  * Revocation is best-effort by design — the person is signed out of this app
  * the moment the cookie goes, whatever the control plane says. But leaving a
@@ -458,25 +611,29 @@ export async function completeSignIn(request, env, fetchImpl = fetch) {
  * so that it does not have to be.
  */
 export async function signOut(request, env, fetchImpl = fetch) {
-  const token = cookieValue(request, PERSON_COOKIE);
   const headers = new Headers({ location: '/' });
   clearSession(headers);
-  if (token && signInConfigured(env)) {
-    try {
-      const endpoints = await discoverEndpoints(env, fetchImpl);
-      if (endpoints.revocation) {
+  forgetKey(headers);
+  // The key first: emseapea ends every token made from it too, so a renewal
+  // still in progress in another tab leaves nothing behind.
+  const held = [cookieValue(request, RENEWAL_COOKIE), cookieValue(request, PERSON_COOKIE)];
+  if (held.some(Boolean) && signInConfigured(env)) {
+    const endpoints = await discoverEndpoints(env, fetchImpl).catch(() => undefined);
+    for (const token of held) {
+      if (!token || !endpoints?.revocation) continue;
+      try {
         await fetchImpl(endpoints.revocation, {
           method: 'POST',
           headers: { 'content-type': 'application/x-www-form-urlencoded' },
           body: new URLSearchParams({
             token,
-            token_type_hint: 'access_token',
+            ...(token === held[1] ? { token_type_hint: 'access_token' } : {}),
             client_id: String(env.EMSEAPEA_CLIENT_ID),
           }).toString(),
         });
+      } catch {
+        // Signing out must not fail because the control plane is unreachable.
       }
-    } catch {
-      // Signing out must not fail because the control plane is unreachable.
     }
   }
   return new Response(null, { status: 302, headers });
@@ -498,13 +655,23 @@ function callbackUriFor(request) {
   return new URL(CALLBACK_PATH, request.url).toString();
 }
 
-/** Where to go after signing in. Never off-site, and never to another host. */
-function safeReturnTo(value) {
+/**
+ * Where to go after signing in, or `undefined` for an address that is not a
+ * path on this app. Never off-site, and never to another host. Callers send the
+ * parsed address and not the text, so a browser reads what was checked here.
+ */
+function returnAddress(value, request) {
   const path = String(value ?? '');
   // A single leading slash only: `//evil.example` and `/\evil.example` are
   // both read by browsers as another host.
-  if (!/^\/[^/\\]/.test(path)) return '/';
-  return path;
+  if (!/^\/[^/\\]/.test(path)) return undefined;
+  // A browser drops tabs and line breaks from an address, so one of them
+  // between two slashes would hide the second from the line above.
+  if (/\p{Cc}/u.test(path)) return undefined;
+  // And the browser's own reading of it, whatever the lines above missed.
+  const { origin } = new URL(request.url);
+  const address = new URL(path, origin);
+  return address.origin === origin ? address : undefined;
 }
 
 /** URL-safe random, from the platform CSPRNG — never `Math.random`. */
@@ -549,6 +716,11 @@ function setCookie(headers, name, value, maxAgeSeconds) {
   );
 }
 
+/** One the page's script may read. Never a token or a key. */
+function setReadableCookie(headers, name, value, maxAgeSeconds) {
+  headers.append('set-cookie', `${name}=${value}; ${COOKIE_SHAPE}; Max-Age=${maxAgeSeconds}`);
+}
+
 /** The token's cookie and the one that says it is there, always together. */
 function clearSession(headers) {
   clearCookie(headers, PERSON_COOKIE);
@@ -558,7 +730,7 @@ function clearSession(headers) {
 /** Whether this browser was signed in by this app, as opposed to a caller that
  *  sent a token in the header, which has no page to put a line on. */
 export function signedInHere(request) {
-  return !request.headers.get(PERSON_HEADER) && cookieValue(request, SIGNED_IN_COOKIE) === 'yes';
+  return !request.headers.get(PERSON_HEADER) && Boolean(cookieValue(request, SIGNED_IN_COOKIE));
 }
 
 /**

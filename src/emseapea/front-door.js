@@ -6,9 +6,10 @@
  * template version this repository was created from, and refuses to publish
  * an app that changed one. Your app is src/app.js and whatever it imports.
  *
- * In order: the three sign-in routes; then the viewer is checked once, here,
- * for everything else (EMS-324), and a session this app cannot stand behind is
- * refused; then a file from the app's front end (public/, served by
+ * In order: the sign-in routes; then the renewal key is taken off the request,
+ * because it is this file's to use and not the app's (D451); then the viewer
+ * is checked once, here, for everything else (EMS-324), and a session this app
+ * cannot stand behind is refused; then a file from the app's front end (public/, served by
  * src/front-end.js with its Content-Security-Policy), if the request names
  * one; then the request is the app's (src/app.js), which is handed what was
  * found out about the viewer. Every response leaves with the security headers.
@@ -36,6 +37,8 @@ import {
   CALLBACK_PATH,
   completeSignIn,
   refuseUnverified,
+  RENEW_PATH,
+  renewSession,
   SIGNIN_PATH,
   SIGNOUT_PATH,
   signedInHere,
@@ -43,6 +46,7 @@ import {
   signOut,
   startSignIn,
   verifyViewer,
+  withoutRenewalKey,
 } from './signin.js';
 
 /**
@@ -61,10 +65,17 @@ export function frontDoor(app) {
   };
 }
 
-async function answer(app, request, env, ctx) {
-  const { pathname } = new URL(request.url);
+const SIGN_IN_ROUTES = {
+  [SIGNIN_PATH]: startSignIn,
+  [CALLBACK_PATH]: completeSignIn,
+  [SIGNOUT_PATH]: signOut,
+  [RENEW_PATH]: renewSession,
+};
+
+async function answer(app, received, env, ctx) {
+  const { pathname } = new URL(received.url);
   try {
-    if (pathname === SIGNIN_PATH || pathname === CALLBACK_PATH || pathname === SIGNOUT_PATH) {
+    if (Object.hasOwn(SIGN_IN_ROUTES, pathname)) {
       if (!signInConfigured(env)) {
         // Explained, not crashed. This app was never given a client id.
         return page(
@@ -74,10 +85,10 @@ async function answer(app, request, env, ctx) {
             'EMSEAPEA_URL and EMSEAPEA_CLIENT_ID. Redeploy it through emseapea.',
         );
       }
-      if (pathname === SIGNIN_PATH) return await startSignIn(request, env);
-      if (pathname === CALLBACK_PATH) return await completeSignIn(request, env);
-      return await signOut(request, env);
+      return await SIGN_IN_ROUTES[pathname](received, env);
     }
+    // The only request anything below here sees.
+    const request = withoutRenewalKey(received);
     /**
      * THE FRONT DOOR (EMS-324). Once, here, for every route that is not part
      * of signing in — those three cannot go through it, because the callback
@@ -114,20 +125,27 @@ async function answer(app, request, env, ctx) {
     const withLine = seen.outcome === 'verified' && signedInHere(request);
     const file = await serveFrontEnd(request, env);
     if (file) {
-      if (withLine) return withPageScript(file);
-      return isPage(file) && signInConfigured(env) ? withoutValidators(file) : file;
+      if (withLine) return withoutOurWord(withPageScript(file));
+      return withoutOurWord(isPage(file) && signInConfigured(env) ? withoutValidators(file) : file);
     }
     const res = await app.fetch(request, env, { viewer: seen, ctx });
     if (!(res instanceof Response)) return json({ error: 'This app answered with nothing.' }, 500);
-    const answer = withLine ? withPageScript(res) : res;
-    if (!answer.headers.has(SIGN_IN_ENDED_HEADER)) return answer;
-    // The front door's word alone: with it, a page knows the app's code never ran.
-    const own = new Response(answer.body, answer);
-    own.headers.delete(SIGN_IN_ENDED_HEADER);
-    return own;
+    return withoutOurWord(withLine ? withPageScript(res) : res);
   } catch (e) {
     return json({ error: e instanceof Error ? e.message : 'Something went wrong.' }, 500);
   }
+}
+
+/**
+ * "Your sign-in has ended" is the front door's word alone: with it, a page
+ * knows the app's code never ran. So it comes off whatever else is served: the
+ * app's answers, and the files in public/.
+ */
+function withoutOurWord(answer) {
+  if (!answer.headers.has(SIGN_IN_ENDED_HEADER)) return answer;
+  const own = new Response(answer.body, answer);
+  own.headers.delete(SIGN_IN_ENDED_HEADER);
+  return own;
 }
 
 function isPage(response) {

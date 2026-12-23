@@ -7,8 +7,9 @@
  * an app that changed one. Your app is src/app.js and whatever it imports.
  *
  * A sign-in lasts about an hour. When it ends under somebody who is typing,
- * the page says so in one line, keeps what they typed, and offers "Sign in
- * again" in a new tab. When they come back the line has gone and Save works.
+ * the page says so in one line and offers "Sign in again" in a new tab, so
+ * nothing here makes them leave the page. When they come back the line has gone
+ * and Save works.
  *
  * ONLY ON A PAGE SERVED TO SOMEBODY SIGNED IN. The front door puts the script
  * below at the top of such a page and of no other, so an app that is open to
@@ -16,6 +17,19 @@
  *
  * WHAT THE SCRIPT DOES:
  *
+ *   - Where emseapea offers it (D451), asks this app's own server for the next
+ *     hour while the page is IN USE: on screen, with a key, click or touch in
+ *     the last ten minutes. A renewal counts as using emseapea, so a page left
+ *     open, or one that polls by itself, must not keep a sign-in alive. When
+ *     somebody comes back to a page whose hour ran out, their first touch
+ *     renews it. Only the browser's own events count: a script's do not.
+ *     The line below is for when renewing is not possible, and for whenever a
+ *     call or a form was turned away.
+ *   - Never sends a renewal key it first sent more than half a minute ago. An
+ *     answer can be lost on the way back, and the same key again after
+ *     emseapea's one-minute overlap means "somebody has a copy" there. So it
+ *     tries once more at once, then leaves that key alone, in every tab and
+ *     after a reload, and shows the line when the hour runs out.
  *   - Marks the page's own background calls with `PAGE_HEADER`. The browser
  *     drops the sign-in cookie when it runs out, so such a call would arrive
  *     as a visitor's and the app's code would run for nobody. Marked, it is
@@ -23,12 +37,14 @@
  *     happened and pressing Save again is safe. The mark can only cause a
  *     refusal; it grants nothing, so it does not matter who sends it.
  *   - Watches `SIGNED_IN_COOKIE`, which says only that there is a sign-in.
- *     The token's own cookie stays `HttpOnly` and no script can read it.
+ *     The token's own cookie stays `HttpOnly` and no script can read it, and so
+ *     does the renewal key's.
  *   - Holds back a form that would POST and leave the page once the sign-in
  *     has ended, because the answer would replace what was typed.
  *
  * It never repeats a call by itself: only the person knows whether they still
- * want it.
+ * want it. A call made after the hour ran out waits for the renewal first, so
+ * it is sent once. (`XMLHttpRequest` cannot wait; its first try is refused.)
  */
 
 /** Where the front door serves the script. */
@@ -44,9 +60,17 @@ export const SIGN_IN_ENDED_HEADER = 'x-emseapea-signin';
 
 /**
  * Present exactly as long as the token's cookie is, and readable by the page.
- * It holds the word "yes": no token, no name, nothing about the person.
+ * It holds "yes", or "renews." and the second this token ends where it can be
+ * renewed: no token, no key, no name, nothing about the person.
  */
 export const SIGNED_IN_COOKIE = '__Host-emseapea_signed_in';
+
+/**
+ * Present while this browser holds a renewal key. A random name for that key,
+ * new with every key, so the page can tell one from the next without seeing
+ * either.
+ */
+export const RENEWS_COOKIE = '__Host-emseapea_renews';
 
 /**
  * The script. A string and not a function turned into text, because a bundler
@@ -62,7 +86,80 @@ export const PAGE_SCRIPT = `(() => {
   const ENDED = '${SIGN_IN_ENDED_HEADER}';
   const SIGN_IN = '/auth/emseapea/signin?return_to=${SIGNED_IN_PATH}';
 
-  const signedIn = () => document.cookie.split(';').some((c) => c.trim().startsWith(COOKIE));
+  const RENEWS = '${RENEWS_COOKIE}=';
+  const RENEW = '/auth/emseapea/renew';
+  const MINUTE = 60 * 1000;
+
+  /** When a key was first sent, by its name: here for every tab, and in
+   *  sent where the browser keeps nothing for this site. */
+  const SENT = 'emseapea-renewal-sent';
+  let sent = '';
+
+  // Never, until a key, click or touch: a page that reloads itself is not in use.
+  let lastUse = 0;
+  let lastAsked = 0;
+  let asking;
+
+  function cookie(name) {
+    const found = document.cookie.split(';').find((c) => c.trim().startsWith(name));
+    return found ? found.trim().slice(name.length) : '';
+  }
+  const signedIn = () => cookie(COOKIE) !== '';
+  const inUse = () =>
+    document.visibilityState === 'visible' && Date.now() - lastUse < 10 * MINUTE;
+
+  function firstSent(key) {
+    try {
+      sent = localStorage.getItem(SENT) || sent;
+    } catch {}
+    const [name, at] = sent.split(' ');
+    return name === key ? Number(at) : undefined;
+  }
+  /** Whether there is a key that may be sent now. */
+  function renews() {
+    const key = cookie(RENEWS);
+    const at = key ? firstSent(key) : undefined;
+    return key !== '' && (at === undefined || Date.now() - at < MINUTE / 2);
+  }
+
+  async function sendKey() {
+    const key = cookie(RENEWS);
+    if (firstSent(key) === undefined) {
+      sent = key + ' ' + Date.now();
+      try {
+        localStorage.setItem(SENT, sent);
+      } catch {}
+    }
+    // Kept alive, so leaving the page does not lose the answer's cookies.
+    const response = await realFetch.call(window, RENEW, {
+      method: 'POST',
+      headers: { [HEADER]: 'signed-in' },
+      keepalive: true,
+    });
+    if (response.status >= 500) throw new Error('not answered');
+    return response.ok;
+  }
+
+  /** Ask for the next hour. One at a time; true when it came. */
+  function renew() {
+    if (asking) return asking;
+    // Offline, nothing would be sent: the key stays good for later.
+    if (navigator.onLine === false) return Promise.resolve(false);
+    lastAsked = Date.now();
+    asking = sendKey()
+      .catch(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 2000));
+        // Another tab may have the next key by now, or the half minute be up.
+        return renews() ? sendKey() : signedIn();
+      })
+      .catch(() => false)
+      .then((came) => {
+        if (came) refused = false;
+        return came && signedIn();
+      })
+      .finally(() => { asking = undefined; check(); });
+    return asking;
+  }
   const ours = (url) => {
     try {
       return new URL(url, document.baseURI).origin === location.origin;
@@ -71,9 +168,12 @@ export const PAGE_SCRIPT = `(() => {
     }
   };
 
+  const realFetch = window.fetch;
   let line;
   // Refused while the cookie was still there: a sign-in ended from outside.
   let refused = false;
+  // Something was not sent or not saved since: say so, even to an empty room.
+  let turnedAway = false;
 
   function build() {
     const box = document.createElement('div');
@@ -85,7 +185,7 @@ export const PAGE_SCRIPT = `(() => {
       color: '#ffffff', font: '16px/1.5 system-ui, sans-serif',
     });
     const words = document.createElement('span');
-    words.textContent = 'Your sign-in has ended. What you typed is still here.';
+    words.textContent = 'Your sign-in has ended. Keep this page open.';
     // A link, so no pop-up blocker stops it.
     const again = document.createElement('a');
     again.textContent = 'Sign in again';
@@ -102,9 +202,23 @@ export const PAGE_SCRIPT = `(() => {
   }
 
   function check() {
-    if (signedIn() && !refused) {
+    const value = cookie(COOKIE);
+    if (value && !refused) {
+      turnedAway = false;
       if (line) line.remove();
+      const left = Number(value.split('.')[1]) * 1000 - Date.now();
+      // Five minutes between tries: this clock may be wrong, and near the
+      // 24-hour limit a new token ends no later than the old one.
+      if (renews() && left < 10 * MINUTE && inUse() && Date.now() - lastAsked > 5 * MINUTE) {
+        renew();
+      }
       return;
+    }
+    if (renews()) {
+      const due = inUse() && !asking && Date.now() - lastAsked > MINUTE;
+      if (due) renew();
+      // Nobody is here to be kept signed in, or it is on its way.
+      if (!turnedAway && (due || asking || !inUse())) return;
     }
     if (!document.body) return;
     line = line || build();
@@ -117,15 +231,16 @@ export const PAGE_SCRIPT = `(() => {
   function answered(value) {
     if (value !== 'ended') return;
     refused = signedIn();
+    turnedAway = true;
     check();
   }
 
-  const realFetch = window.fetch;
   window.fetch = async function (input, init) {
     const request = input instanceof Request;
     if (!ours(request ? input.url : input)) return realFetch.call(window, input, init);
     const headers = new Headers((init && init.headers) || (request ? input.headers : undefined));
     headers.set(HEADER, 'signed-in');
+    if (!signedIn() && renews() && inUse()) await renew();
     const response = await realFetch.call(window, input, { ...init, headers });
     answered(response.headers.get(ENDED));
     return response;
@@ -146,15 +261,42 @@ export const PAGE_SCRIPT = `(() => {
     return send.call(this, body);
   };
 
+  // Forms waiting for a renewal. Save pressed twice meanwhile is one save.
+  const held = new WeakSet();
   // Capture on window: before the app's own handlers, which may clear the form.
   window.addEventListener('submit', (event) => {
     const by = event.submitter;
-    const method = by && by.hasAttribute('formmethod') ? by.formMethod : event.target.method;
-    if (String(method).toLowerCase() !== 'post' || signedIn()) return;
+    const form = event.target;
+    // Never form.method or form.requestSubmit: a field with that name replaces it.
+    const method =
+      by && by.hasAttribute('formmethod') ? by.formMethod : form.getAttribute('method');
+    if (String(method).toLowerCase() !== 'post') return;
+    // Held first: the cookie is back a moment before the form is sent again.
+    if (!held.has(form) && signedIn()) return;
     event.preventDefault();
     event.stopImmediatePropagation();
-    check();
+    if (held.has(form)) return;
+    // Sent by the page itself, with nobody there, it must not renew either.
+    if (!renews() || !inUse()) {
+      turnedAway = true;
+      return check();
+    }
+    held.add(form);
+    renew().then((came) => {
+      held.delete(form);
+      // Asked for again, so the app's own handlers see it once, now.
+      if (came) HTMLFormElement.prototype.requestSubmit.call(form, by);
+    });
   }, true);
+
+  // A click too: a screen reader, voice control or a switch may send only that.
+  for (const type of ['pointerdown', 'keydown', 'click']) {
+    window.addEventListener(type, (event) => {
+      if (!event.isTrusted) return;
+      lastUse = Date.now();
+      if (!signedIn() || refused) check();
+    }, { capture: true, passive: true });
+  }
 
   document.addEventListener('DOMContentLoaded', check);
   document.addEventListener('visibilitychange', check);
@@ -234,6 +376,9 @@ export function withoutValidators(response) {
   const page = new Response(response.body, response);
   page.headers.delete('etag');
   page.headers.delete('last-modified');
-  page.headers.set('cache-control', 'private, no-cache');
+  // `no-store` is stricter, and is the app's to ask for.
+  if (!/\bno-store\b/i.test(page.headers.get('cache-control') ?? '')) {
+    page.headers.set('cache-control', 'private, no-cache');
+  }
   return page;
 }

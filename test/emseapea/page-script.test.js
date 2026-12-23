@@ -77,7 +77,7 @@ function app(answer = () => new Response('{"saved":true}')) {
       return answer(request);
     },
   });
-  return { seen, ask: (path, init) => worker.fetch(new Request(`${APP}${path}`, init), ENV) };
+  return { seen, worker, ask: (path, init) => worker.fetch(new Request(`${APP}${path}`, init), ENV) };
 }
 
 const html = (body, headers = {}) =>
@@ -90,6 +90,19 @@ test('a page served to somebody signed in starts with the script, and is otherwi
   assert.equal(res.headers.get('etag'), null);
   assert.equal(res.headers.get('content-length'), null);
   assert.equal(res.headers.get('cache-control'), 'private, no-cache');
+});
+
+test('a page the app said must not be stored is still not stored', async () => {
+  for (const [said, served] of [
+    ['no-store', 'no-store'],
+    ['private, No-Store', 'private, No-Store'],
+    ['public, max-age=600', 'private, no-cache'],
+  ]) {
+    const { ask } = app(() => html(PAGE, { 'cache-control': said }));
+    const res = await ask('/', { headers: { cookie: SIGNED_IN } });
+    assert.match(await res.text(), /page\.js/);
+    assert.equal(res.headers.get('cache-control'), served);
+  }
 });
 
 test('a visitor gets the page as the app made it', async () => {
@@ -184,6 +197,22 @@ test('the app cannot say "your sign-in has ended" itself', async () => {
   assert.equal(res.headers.get(SIGN_IN_ENDED_HEADER), null);
 });
 
+test('nor can a file in public/, to somebody signed in or a visitor', async () => {
+  const { worker, seen } = app();
+  for (const type of ['text/html', 'application/json']) {
+    const ASSETS = {
+      fetch: async () =>
+        new Response(PAGE, { headers: { 'content-type': type, [SIGN_IN_ENDED_HEADER]: 'ended' } }),
+    };
+    for (const headers of [{}, { cookie: SIGNED_IN }]) {
+      const res = await worker.fetch(new Request(`${APP}/file`, { headers }), { ...ENV, ASSETS });
+      assert.equal(res.status, 200);
+      assert.equal(res.headers.get(SIGN_IN_ENDED_HEADER), null);
+    }
+  }
+  assert.deepEqual(seen, []);
+});
+
 test('signing in sets a cookie the page can read that says only "yes", for as long as the token’s', async () => {
   const { ask } = app();
   const start = await ask(`/auth/emseapea/signin?return_to=${SIGNED_IN_PATH}`);
@@ -195,7 +224,7 @@ test('signing in sets a cookie the page can read that says only "yes", for as lo
   const back = await ask(`/auth/emseapea/callback?code=placeholder-code&state=${state}`, {
     headers: { cookie: kept },
   });
-  assert.equal(back.headers.get('location'), SIGNED_IN_PATH);
+  assert.equal(back.headers.get('location'), `${APP}${SIGNED_IN_PATH}`);
   const cookies = back.headers.getSetCookie();
   const token = cookies.find((c) => c.startsWith(`${TOKEN_COOKIE}=`));
   const says = cookies.find((c) => c.startsWith(`${SIGNED_IN_COOKIE}=`));
@@ -276,7 +305,7 @@ function browserPage(answer = () => new Response('{}')) {
 
 function submitted(method) {
   const event = {
-    target: { method },
+    target: { getAttribute: () => method },
     submitter: null,
     stopped: false,
     preventDefault: () => (event.stopped = true),
@@ -307,7 +336,7 @@ test('the script shows one line when the sign-in ends, never repeats the call, a
   assert.equal(sent.length, 2);
   assert.equal(body.children.length, 1);
   const [words, link] = body.children[0].parts;
-  assert.equal(words.textContent, 'Your sign-in has ended. What you typed is still here.');
+  assert.equal(words.textContent, 'Your sign-in has ended. Keep this page open.');
   assert.equal(link.textContent, 'Sign in again');
   assert.equal(link.href, `/auth/emseapea/signin?return_to=${SIGNED_IN_PATH}`);
   assert.equal(link.target, '_blank');
