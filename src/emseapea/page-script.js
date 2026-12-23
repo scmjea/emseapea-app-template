@@ -12,8 +12,8 @@
  * and Save works.
  *
  * ONLY ON A PAGE SERVED TO SOMEBODY SIGNED IN. The front door puts the script
- * below at the top of such a page and of no other, so an app that is open to
- * visitors serves them exactly the page it always did.
+ * below at the top of such a page and of no other: a visitor to an open page
+ * gets exactly the page the app made.
  *
  * WHAT THE SCRIPT DOES:
  *
@@ -46,6 +46,8 @@
  * want it. A call made after the hour ran out waits for the renewal first, so
  * it is sent once. (`XMLHttpRequest` cannot wait; its first try is refused.)
  */
+
+import { own } from './env.js';
 
 /** Where the front door serves the script. */
 export const PAGE_SCRIPT_PATH = '/auth/emseapea/page.js';
@@ -363,22 +365,20 @@ export function withPageScript(response) {
     }),
   );
   const page = new Response(body, response);
-  page.headers.delete('content-length');
-  return withoutValidators(page);
+  // They are about the page without the script.
+  for (const name of ['content-length', 'etag', 'last-modified']) page.headers.delete(name);
+  return page;
 }
 
 /**
- * A page that is not kept between visits. The same address has the script for
- * somebody signed in and not for a visitor, so a browser that was told "not
- * changed" would show the wrong one of the two.
+ * The request without what the browser says it already has. A page it kept as a
+ * visitor has no script, and "not changed" would show that one to somebody
+ * signed in.
  */
-export function withoutValidators(response) {
-  const page = new Response(response.body, response);
-  page.headers.delete('etag');
-  page.headers.delete('last-modified');
-  // `no-store` is stricter, and is the app's to ask for.
-  if (!/\bno-store\b/i.test(page.headers.get('cache-control') ?? '')) {
-    page.headers.set('cache-control', 'private, no-cache');
-  }
-  return page;
+export function withoutWhatItHas(request) {
+  const names = ['if-none-match', 'if-modified-since'];
+  if (!names.some((name) => request.headers.has(name))) return request;
+  const headers = new Headers(request.headers);
+  for (const name of names) headers.delete(name);
+  return new Request(request, own({ headers }));
 }

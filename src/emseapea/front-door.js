@@ -6,61 +6,101 @@
  * template version this repository was created from, and refuses to publish
  * an app that changed one. Your app is src/app.js and whatever it imports.
  *
- * In order: the sign-in routes; then the renewal key is taken off the request,
- * because it is this file's to use and not the app's (D451); then the viewer
- * is checked once, here, for everything else (EMS-324), and a session this app
- * cannot stand behind is refused; then a file from the app's front end (public/, served by
- * src/front-end.js with its Content-Security-Policy), if the request names
- * one; then the request is the app's (src/app.js), which is handed what was
- * found out about the viewer. Every response leaves with the security headers.
+ * EVERY PAGE, FILE AND ROUTE IS BEHIND SIGN-IN, except the open pages the
+ * approver saw (open-pages.js; emseapea EMS-753, D460). In order:
  *
- * A page served to somebody signed in also gets the "Sign in again" line's
- * script (page-script.js). A background call from such a page whose sign-in
- * has since ended is refused here, before the app's code. A visitor who never
- * signed in gets neither: their pages and calls reach the app as they always
- * did.
+ *   1. The front door's own addresses under /auth/emseapea/. Nothing there is
+ *      ever the app's.
+ *   2. The renewal key comes off the request: it is this file's to use and not
+ *      the app's (D451). Then the viewer is checked, once (EMS-324). If
+ *      emseapea cannot be asked, nothing is served.
+ *   3. A background call from a page whose sign-in has ended is told so.
+ *   4. Somebody not signed in gets an open page, or is asked to sign in, BEFORE
+ *      a file is looked up or the app's code runs.
+ *   5. A file from public/ (src/front-end.js, with its Content-Security-Policy)
+ *      if the address names one, or the app (src/app.js), which is handed what
+ *      was found out about the viewer.
+ *
+ * THE SETTINGS IT GOES BY ARE ITS OWN. They are copied as this file loads, which
+ * is before any of the app's code does (src/index.js imports this first), and
+ * nothing here reads them anywhere else. The app gets another copy with each
+ * request. Read from what a request brings, one line in src/app.js could open
+ * every page after the approver was told they are behind sign-in.
+ *
+ * Every response leaves with the security headers and with what may keep it
+ * (headers.js). A page served to somebody signed in also gets the "Sign in
+ * again" line's script (page-script.js).
  */
+import { env as given } from 'cloudflare:workers';
 import { serveFrontEnd } from '../front-end.js';
-import { signInConfigured } from './env.js';
+import { own, signInConfigured } from './env.js';
 import { withSecurityHeaders } from './headers.js';
+import { FRONT_DOOR_FOLDER, isOpenPage, openPages } from './open-pages.js';
 import {
   PAGE_HEADER,
   PAGE_SCRIPT_PATH,
   pageScript,
   SIGN_IN_ENDED_HEADER,
   SIGNED_IN_PATH,
-  withoutValidators,
+  withoutWhatItHas,
   withPageScript,
 } from './page-script.js';
 import { json, page } from './shell.js';
 import {
+  askToSignIn,
   CALLBACK_PATH,
   completeSignIn,
+  NOBODY,
   refuseUnverified,
   RENEW_PATH,
   renewSession,
-  SIGNIN_PATH,
-  SIGNOUT_PATH,
+  SIGNED_OUT_PATH,
   signedInHere,
+  signedOutPage,
   signInEnded,
+  signInNotConfigured,
+  SIGNIN_PATH,
   signOut,
+  SIGNOUT_PATH,
   startSignIn,
   verifyViewer,
+  withDeadSessionCleared,
   withoutRenewalKey,
 } from './signin.js';
+
+/** A copy, and not `Object.freeze(given)`, which the platform refuses to start with. */
+const SETTINGS = Object.freeze(own(given));
 
 /**
  * The Worker. `app` is the app's own handler:
  *
  *   { async fetch(request, env, { viewer, ctx }) { ... return a Response } }
  *
- * `viewer` is `verifyViewer`'s answer: `verified` (with `token` and `person`)
- * or `anonymous`. A refused or uncheckable session never reaches the app.
+ * `viewer` is `verified` (with `token` and `person`), or `anonymous`, which only
+ * ever happens at an open page. `env` is the app's own copy.
+ *
+ * It takes the app and nothing else: an option that is not given is a name that
+ * could be found somewhere else (env.js, `own`).
  */
 export function frontDoor(app) {
+  return frontDoorFor(app, SETTINGS, undefined);
+}
+
+/** The same with other settings and another `fetch`, for tests. src/index.js,
+ *  which is protected, does not use it. */
+export function frontDoorFor(app, settings, fetchImpl) {
+  const env = Object.freeze(own(settings));
   return {
-    async fetch(request, env, ctx) {
-      return withSecurityHeaders(await answer(app, request, env, ctx));
+    async fetch(request, _env, ctx) {
+      try {
+        const { pathname } = new URL(request.url);
+        if (pathname.startsWith(FRONT_DOOR_FOLDER))
+          return await ownAnswer(pathname, request, env, fetchImpl);
+        return await answer(pathname, app, request, env, ctx, fetchImpl);
+      } catch (e) {
+        const error = e instanceof Error ? e.message : 'Something went wrong.';
+        return withSecurityHeaders(json({ error }, 500));
+      }
     },
   };
 }
@@ -72,68 +112,60 @@ const SIGN_IN_ROUTES = {
   [RENEW_PATH]: renewSession,
 };
 
-async function answer(app, received, env, ctx) {
-  const { pathname } = new URL(received.url);
-  try {
-    if (Object.hasOwn(SIGN_IN_ROUTES, pathname)) {
-      if (!signInConfigured(env)) {
-        // Explained, not crashed. This app was never given a client id.
-        return page(
-          new Headers(),
-          503,
-          'Signing in with emseapea is not configured for this app: it has no ' +
-            'EMSEAPEA_URL and EMSEAPEA_CLIENT_ID. Redeploy it through emseapea.',
-        );
-      }
-      return await SIGN_IN_ROUTES[pathname](received, env);
-    }
-    // The only request anything below here sees.
-    const request = withoutRenewalKey(received);
-    /**
-     * THE FRONT DOOR (EMS-324). Once, here, for every route that is not part
-     * of signing in — those three cannot go through it, because the callback
-     * is where a session comes into existence and sign-out has to work on a
-     * session emseapea has already stopped recognising.
-     *
-     * Before this existed, every route in this file read the cookie and
-     * believed it. `curl -H 'Cookie: __Host-emseapea_person=anything'` was a
-     * signed-in request, and in an app reaching its system through a prepared
-     * account that is the whole of the data.
-     */
-    // Two fixed answers that say nothing about anybody, so nobody is checked.
-    if (pathname === PAGE_SCRIPT_PATH) return pageScript();
-    if (pathname === SIGNED_IN_PATH) {
-      return page(new Headers(), 200, 'You are signed in. Go back to your other tab.');
-    }
-    const seen = await verifyViewer(request, env);
-    /**
-     * The browser drops the token's cookie when it runs out, so a call from a
-     * page that was signed in arrives as `anonymous`, and the app would answer
-     * a visitor. Only a call the page's own script marked is refused: an
-     * unmarked one is a visitor's, and is the app's to answer.
-     */
-    if (
-      request.headers.has(PAGE_HEADER) &&
-      (seen.outcome === 'anonymous' || seen.outcome === 'refused')
-    ) {
-      return signInEnded();
-    }
-    const refusal = refuseUnverified(seen);
-    if (refusal) return refusal;
-    // EMS-578 (D409): a page, stylesheet or image from public/, only ever
-    // after the check above, and before the app's own routes.
-    const withLine = seen.outcome === 'verified' && signedInHere(request);
-    const file = await serveFrontEnd(request, env);
-    if (file) {
-      if (withLine) return withoutOurWord(withPageScript(file));
-      return withoutOurWord(isPage(file) && signInConfigured(env) ? withoutValidators(file) : file);
-    }
-    const res = await app.fetch(request, env, { viewer: seen, ctx });
-    if (!(res instanceof Response)) return json({ error: 'This app answered with nothing.' }, 500);
-    return withoutOurWord(withLine ? withPageScript(res) : res);
-  } catch (e) {
-    return json({ error: e instanceof Error ? e.message : 'Something went wrong.' }, 500);
+/**
+ * The front door's own addresses. The viewer is not checked: the callback is
+ * where a session comes into existence, sign-out has to work on a session
+ * emseapea has stopped recognising, and the fixed answers say nothing about
+ * anybody.
+ */
+async function ownAnswer(pathname, request, env, fetchImpl) {
+  if (pathname === PAGE_SCRIPT_PATH) return withSecurityHeaders(pageScript(), 'as-is');
+  if (pathname === SIGNED_OUT_PATH) return withSecurityHeaders(signedOutPage());
+  if (pathname === SIGNED_IN_PATH) {
+    const text = 'You are signed in. Go back to your other tab.';
+    return withSecurityHeaders(page(new Headers(), 200, text));
   }
+  if (!Object.hasOwn(SIGN_IN_ROUTES, pathname)) {
+    return withSecurityHeaders(page(new Headers(), 404, 'There is nothing at this address.'));
+  }
+  if (!signInConfigured(env)) return withSecurityHeaders(signInNotConfigured());
+  return withSecurityHeaders(await SIGN_IN_ROUTES[pathname](request, env, fetchImpl));
+}
+
+async function answer(pathname, app, received, env, ctx, fetchImpl) {
+  // The only request anything below here sees.
+  const request = withoutRenewalKey(received);
+  const seen = await verifyViewer(request, env, fetchImpl);
+  if (seen.outcome === 'cannot_check') return withSecurityHeaders(refuseUnverified(seen));
+  if (seen.outcome === 'verified') {
+    const res = await serve(app, withoutWhatItHas(request), request, env, { viewer: seen, ctx });
+    return withSecurityHeaders(signedInHere(request) ? withPageScript(res) : res);
+  }
+  /**
+   * The browser drops the token's cookie when it runs out, so a call from a
+   * page that was signed in arrives as a visitor's. The page's own script marks
+   * it, and it is told so even at an open page: the app would otherwise do for
+   * a visitor what somebody signed in asked for.
+   */
+  if (request.headers.has(PAGE_HEADER)) return withSecurityHeaders(signInEnded());
+  const open =
+    (request.method === 'GET' || request.method === 'HEAD') && isOpenPage(pathname, openPages(env));
+  if (!open) return withSecurityHeaders(askToSignIn(request, env, seen));
+  const res = await serve(app, request, request, env, {
+    viewer: { outcome: 'anonymous', ...NOBODY },
+    ctx,
+  });
+  // An answer that clears cookies must not be kept for the next visitor.
+  if (seen.outcome === 'refused') return withSecurityHeaders(withDeadSessionCleared(res));
+  return withSecurityHeaders(res, 'visitor');
+}
+
+/** A file from public/ (EMS-578, D409), and otherwise the app's own answer. */
+async function serve(app, fileRequest, request, env, who) {
+  const res =
+    (await serveFrontEnd(fileRequest, env)) ?? (await app.fetch(request, { ...env }, who));
+  if (!(res instanceof Response)) return json({ error: 'This app answered with nothing.' }, 500);
+  return withoutOurWord(res);
 }
 
 /**
@@ -146,8 +178,4 @@ function withoutOurWord(answer) {
   const own = new Response(answer.body, answer);
   own.headers.delete(SIGN_IN_ENDED_HEADER);
   return own;
-}
-
-function isPage(response) {
-  return /^text\/html\b/i.test(response.headers.get('content-type') ?? '');
 }

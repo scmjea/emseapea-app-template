@@ -124,10 +124,10 @@ test('AC1: a made-up session cookie is refused, and nothing is served', async ()
   // Literally the line in the report.
   const res = await worker.fetch(get('/', forged('anything')), ENV);
   assert.equal(res.status, 401);
-  const body = await res.text();
-  assert.match(body, /no longer good/i);
-  // And it does not read as a signed-in home page.
-  assert.doesNotMatch(body, /Signed in to emseapea/);
+  assert.deepEqual(await res.json(), {
+    error: 'Sign in to open this.',
+    signIn: '/auth/emseapea/signin',
+  });
 });
 
 test('AC1: the same cookie on the data route reaches no gateway at all', async () => {
@@ -155,7 +155,7 @@ test('a refused session is cleared, so the browser stops presenting a dead one',
 // ── And a real one still works ─────────────────────────────────────────────
 
 test('a session emseapea confirms is served, and the person comes back with it', async () => {
-  const seen = await verifyViewer(get('/', forged(GOOD_TOKEN)), ENV);
+  const seen = await verifyViewer(get('/', forged(GOOD_TOKEN)), ENV, globalThis.fetch);
   assert.equal(seen.outcome, 'verified');
   assert.equal(seen.token, GOOD_TOKEN);
   assert.equal(seen.person.sub, A_REAL_PERSON.sub);
@@ -171,10 +171,8 @@ test('the confirmed token is what reaches the gateway, unchanged', async () => {
   assert.equal(gatewayCalls()[0].headers.get('x-emseapea-person'), GOOD_TOKEN);
 });
 
-test('presenting nothing is not a refusal — a visitor still gets the front page', async () => {
-  // A door that refused everybody who presented nothing would refuse its own
-  // home page. What is refused is a session this app could not stand behind.
-  const res = await worker.fetch(get('/'), ENV);
+test('presenting nothing gets the open pages, as a visitor', async () => {
+  const res = await worker.fetch(get('/'), { ...ENV, EMSEAPEA_OPEN_PAGES: '/' });
   assert.equal(res.status, 200);
   assert.match(await res.text(), /to sign in with emseapea/i);
 });
@@ -325,9 +323,9 @@ test('an app with no EMSEAPEA_URL refuses a token rather than acting on one it c
   assert.equal(calls.length, 0, 'an app with no control plane address must not call one');
 });
 
-test('…and still SERVES: the home page answers and says what is missing', async () => {
-  const res = await worker.fetch(get('/'), ENV_WITHOUT_SIGNIN);
-  assert.equal(res.status, 200);
+test('…and says what is missing to a person who opens it', async () => {
+  const res = await worker.fetch(get('/', { accept: 'text/html' }), ENV_WITHOUT_SIGNIN);
+  assert.equal(res.status, 503);
   assert.match(await res.text(), /not configured/i);
 });
 
@@ -338,7 +336,12 @@ test('the worked example verifies for itself when called on its own', async () =
   // because the handler remembered to is a copy that stops checking the moment
   // it is pasted somewhere new.
   const { myGoogleFiles } = await import('../../src/emseapea/example.js');
-  const res = await myGoogleFiles(get('/me/google-files', forged('anything')), ENV);
+  const res = await myGoogleFiles(
+    get('/me/google-files', forged('anything')),
+    ENV,
+    undefined,
+    globalThis.fetch,
+  );
   assert.equal(res.status, 401);
   assert.equal(gatewayCalls().length, 0);
 });
@@ -364,7 +367,7 @@ test('D399: an emseapea that does not say which app a token is for is not a pass
   stubControlPlane({
     userinfo: () => jsonResponse({ sub: A_REAL_PERSON.sub, email: A_REAL_PERSON.email }),
   });
-  const seen = await verifyViewer(get('/', forged(GOOD_TOKEN)), ENV);
+  const seen = await verifyViewer(get('/', forged(GOOD_TOKEN)), ENV, globalThis.fetch);
   assert.equal(seen.outcome, 'cannot_check');
   const res = await worker.fetch(get('/', forged(GOOD_TOKEN)), ENV);
   assert.equal(res.status, 503);
@@ -372,13 +375,13 @@ test('D399: an emseapea that does not say which app a token is for is not a pass
 
 test('D399: an app with no EMSEAPEA_CLIENT_ID cannot tell whose token it is, and refuses', async () => {
   const { EMSEAPEA_CLIENT_ID: _omitted, ...withoutClientId } = ENV;
-  const seen = await verifyViewer(get('/', forged(GOOD_TOKEN)), withoutClientId);
+  const seen = await verifyViewer(get('/', forged(GOOD_TOKEN)), withoutClientId, globalThis.fetch);
   assert.equal(seen.outcome, 'cannot_check');
   assert.equal(calls.length, 0, 'asked emseapea with nothing to compare the answer with');
 });
 
 test('D399: this app’s own token is still verified, with the client it was issued to', async () => {
-  const seen = await verifyViewer(get('/', forged(GOOD_TOKEN)), ENV);
+  const seen = await verifyViewer(get('/', forged(GOOD_TOKEN)), ENV, globalThis.fetch);
   assert.equal(seen.outcome, 'verified');
   assert.equal(seen.person.client_id, ENV.EMSEAPEA_CLIENT_ID);
 });

@@ -19,7 +19,7 @@
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
-import { frontDoor } from '../../src/emseapea/front-door.js';
+import { frontDoor } from './worker.js';
 import {
   PAGE_HEADER,
   PAGE_SCRIPT,
@@ -97,6 +97,8 @@ function browser() {
   const env = {
     EMSEAPEA_URL: CONTROL,
     EMSEAPEA_CLIENT_ID: 'emapp_placeholder',
+    // So that a request with a key and no token reaches the app at all.
+    EMSEAPEA_OPEN_PAGES: '/me',
     ASSETS: {
       async fetch(request) {
         assetsAsked.push(JSON.stringify([...request.headers]));
@@ -175,7 +177,7 @@ test('a renewal swaps the token and the key, and tells the page only that it wor
   const first = jar.get(KEY_COOKIE).value;
   const res = await renew();
   assert.equal(res.status, 200);
-  assert.equal(res.headers.get('cache-control'), 'no-store');
+  assert.match(res.headers.get('cache-control'), /no-store/);
   assert.deepEqual(await res.json(), { renewed: true });
   const { form } = askedOf('/renew')[0];
   assert.deepEqual(Object.keys(form), ['client_id', 'emseapea_renewal_key']);
@@ -276,7 +278,8 @@ test('nothing is kept past the 24 hours: each cookie ends when what is in it doe
   }
   emseapea.renewal = () => Response.json(emseapea.issue(true, 0, 0));
   await renew();
-  assert.equal(jar.size, 0);
+  // What is left says only that a sign-in finished, for half a minute.
+  assert.deepEqual([...jar.keys()], ['__Host-emseapea_just_signed_in']);
 });
 
 test('signing out hands back the key and then the token, and forgets both even if emseapea is away', async () => {

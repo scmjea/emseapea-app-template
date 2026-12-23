@@ -83,11 +83,19 @@ const jsonResponse = (body, status = 200) =>
   });
 
 /** A stub emseapea: a discovery document, a token endpoint, a revocation. */
-function stubControlPlane({ token = () => jsonResponse({ access_token: TOKEN_FOR_THE_PERSON, token_type: 'Bearer', expires_in: 3600 }) } = {}) {
+function stubControlPlane({
+  token = () =>
+    jsonResponse({ access_token: TOKEN_FOR_THE_PERSON, token_type: 'Bearer', expires_in: 3600 }),
+} = {}) {
   globalThis.fetch = async (url, init) => {
     const href = String(url);
     const body = typeof init?.body === 'string' ? init.body : '';
-    calls.push({ url: href, method: init?.method ?? 'GET', headers: new Headers(init?.headers), body });
+    calls.push({
+      url: href,
+      method: init?.method ?? 'GET',
+      headers: new Headers(init?.headers),
+      body,
+    });
     if (href === DISCOVERY) {
       return jsonResponse({
         issuer: ENV.EMSEAPEA_URL,
@@ -106,7 +114,10 @@ function stubControlPlane({ token = () => jsonResponse({ access_token: TOKEN_FOR
      * would let this suite go green with the front door removed.
      */
     if (href === USERINFO) {
-      const bearer = (new Headers(init?.headers).get('authorization') ?? '').replace(/^Bearer /, '');
+      const bearer = (new Headers(init?.headers).get('authorization') ?? '').replace(
+        /^Bearer /,
+        '',
+      );
       const who = PEOPLE_EMSEAPEA_KNOWS[bearer];
       return who ? jsonResponse(who) : jsonResponse({ error: 'invalid_token' }, 401);
     }
@@ -136,6 +147,28 @@ function cookieValueOf(res, name) {
   return decodeURIComponent(raw.slice(name.length + 1).split(';')[0]);
 }
 
+/** The sign-in a response started: its cookie, and what is in it. */
+function flowOf(res) {
+  const state = new URL(res.headers.get('location')).searchParams.get('state');
+  const name = `__Host-emseapea_flow_${state}`;
+  const value = cookieValueOf(res, name);
+  return {
+    state,
+    name,
+    flow: new URLSearchParams(value),
+    cookie: `${name}=${encodeURIComponent(value)}`,
+  };
+}
+
+/** Come back from emseapea with a code, in the browser that has these cookies. */
+const comeBack = (state, cookie, env = ENV) =>
+  worker.fetch(
+    new Request(`${CALLBACK}?code=an-authorization-code&state=${encodeURIComponent(state)}`, {
+      headers: { cookie },
+    }),
+    env,
+  );
+
 async function s256(verifier) {
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier));
   let binary = '';
@@ -144,23 +177,17 @@ async function s256(verifier) {
 }
 
 /** Sign in for real, through both routes, and return the browser's cookies. */
-async function signInAndGetCookies() {
-  const started = await worker.fetch(get('/auth/emseapea/signin'), ENV);
-  const flow = new URLSearchParams(cookieValueOf(started, '__Host-emseapea_flow'));
-  const state = new URL(started.headers.get('location')).searchParams.get('state');
-  const back = await worker.fetch(
-    new Request(`${CALLBACK}?code=an-authorization-code&state=${encodeURIComponent(state)}`, {
-      headers: { cookie: `__Host-emseapea_flow=${encodeURIComponent(flow.toString())}` },
-    }),
-    ENV,
-  );
-  return { started, back, flow };
+async function signInAndGetCookies(returnTo) {
+  const asked = returnTo === undefined ? '' : `?return_to=${encodeURIComponent(returnTo)}`;
+  const started = await worker.fetch(get(`/auth/emseapea/signin${asked}`), ENV);
+  const { state, name, flow, cookie } = flowOf(started);
+  return { started, back: await comeBack(state, cookie), flow, name };
 }
 
 // ── Discovery ──────────────────────────────────────────────────────────────
 
 test('endpoints are DISCOVERED at the well-known path, never derived', async () => {
-  const endpoints = await discoverEndpoints(ENV);
+  const endpoints = await discoverEndpoints(ENV, globalThis.fetch);
   assert.equal(calls[0].url, DISCOVERY);
   // The proof that nothing is hard-coded: these are on a host EMSEAPEA_URL
   // does not name, and the app still finds them.
@@ -171,7 +198,10 @@ test('endpoints are DISCOVERED at the well-known path, never derived', async () 
 
 test('a discovery document with no endpoints is an error, not a guess', async () => {
   globalThis.fetch = async () => jsonResponse({ issuer: ENV.EMSEAPEA_URL });
-  await assert.rejects(() => discoverEndpoints(ENV), /no authorization or token endpoint/);
+  await assert.rejects(
+    () => discoverEndpoints(ENV, globalThis.fetch),
+    /no authorization or token endpoint/,
+  );
 });
 
 // ── Authorize ──────────────────────────────────────────────────────────────
@@ -192,7 +222,7 @@ test('sign-in redirects to the discovered authorize endpoint with PKCE S256', as
 
 test('the challenge really is SHA-256 of the verifier this app kept', async () => {
   const res = await worker.fetch(get('/auth/emseapea/signin'), ENV);
-  const flow = new URLSearchParams(cookieValueOf(res, '__Host-emseapea_flow'));
+  const { flow } = flowOf(res);
   const sent = new URL(res.headers.get('location')).searchParams.get('code_challenge');
   assert.equal(sent, await s256(flow.get('verifier')));
   // And the verifier itself is never in the URL — that is the whole point.
@@ -209,7 +239,7 @@ test('no prompt is sent, so renewing the token every hour shows no consent scree
 
 test('the in-flight sign-in cookie is HttpOnly, Secure, SameSite=Lax and __Host-', async () => {
   const res = await worker.fetch(get('/auth/emseapea/signin'), ENV);
-  const cookie = setCookie(res, '__Host-emseapea_flow');
+  const cookie = setCookie(res, flowOf(res).name);
   assert.ok(cookie.includes('HttpOnly'), cookie);
   assert.ok(cookie.includes('Secure'), cookie);
   // Lax and not Strict: the callback is a cross-site navigation from
@@ -239,7 +269,7 @@ test('the code is exchanged with the verifier and NO client secret', async () =>
 });
 
 test('the token is held in an HttpOnly cookie and never put in a URL', async () => {
-  const { back } = await signInAndGetCookies();
+  const { back, name } = await signInAndGetCookies();
   const cookie = setCookie(back, '__Host-emseapea_person');
   assert.ok(cookie.includes('HttpOnly'), cookie);
   assert.ok(cookie.includes('Secure'), cookie);
@@ -248,21 +278,27 @@ test('the token is held in an HttpOnly cookie and never put in a URL', async () 
   // A token in a Location is a token in a browser history and a proxy log.
   assert.ok(!back.headers.get('location').includes(TOKEN_FOR_THE_PERSON));
   // The in-flight cookie is spent.
-  assert.ok(setCookie(back, '__Host-emseapea_flow').includes('Max-Age=0'));
+  assert.ok(setCookie(back, name).includes('Max-Age=0'));
 });
 
 test('a code arriving with the wrong state is refused, and never exchanged', async () => {
   const started = await worker.fetch(get('/auth/emseapea/signin'), ENV);
-  const flow = cookieValueOf(started, '__Host-emseapea_flow');
-  const res = await worker.fetch(
-    new Request(`${CALLBACK}?code=somebody-elses-code&state=not-the-state-we-issued`, {
-      headers: { cookie: `__Host-emseapea_flow=${encodeURIComponent(flow)}` },
-    }),
-    ENV,
-  );
-  assert.equal(res.status, 400);
-  assert.equal(calls.filter((c) => c.url === TOKEN).length, 0);
-  assert.equal(setCookie(res, '__Host-emseapea_person'), undefined);
+  const { state, cookie } = flowOf(started);
+  // A state becomes part of a cookie's name, so only one shaped like ours does.
+  for (const wrong of [
+    'not-the-state-we-issued',
+    'A'.repeat(22),
+    `${state}A`,
+    '',
+    'x; Path=/; Max-Age=9',
+    '__proto__',
+  ]) {
+    const res = await comeBack(wrong, `${cookie}; __Host-emseapea_flow_=verifier%3Dx`);
+    assert.equal(res.status, 400, wrong);
+    assert.equal(calls.filter((c) => c.url === TOKEN).length, 0);
+    assert.equal(setCookie(res, '__Host-emseapea_person'), undefined);
+    for (const c of res.headers.getSetCookie()) assert.match(c, /^__Host-emseapea_flow_A{22}=;/);
+  }
 });
 
 test('a code arriving with no in-flight sign-in at all is refused', async () => {
@@ -293,18 +329,7 @@ test('return_to cannot be turned into an open redirect', async () => {
     '/\0/evil.example',
     '/\x7f/evil.example',
   ]) {
-    const started = await worker.fetch(
-      get(`/auth/emseapea/signin?return_to=${encodeURIComponent(hostile)}`),
-      ENV,
-    );
-    const flow = new URLSearchParams(cookieValueOf(started, '__Host-emseapea_flow'));
-    const state = new URL(started.headers.get('location')).searchParams.get('state');
-    const back = await worker.fetch(
-      new Request(`${CALLBACK}?code=c&state=${encodeURIComponent(state)}`, {
-        headers: { cookie: `__Host-emseapea_flow=${encodeURIComponent(flow.toString())}` },
-      }),
-      ENV,
-    );
+    const { back } = await signInAndGetCookies(hostile);
     assert.equal(back.headers.get('location'), new URL('/', CALLBACK).href, hostile);
   }
 });
@@ -317,17 +342,7 @@ test('a return_to that is still encoded once read stays on this app', async () =
     '/%0d%0a/x',
     '/x?next=//evil.example#//evil.example',
   ]) {
-    const started = await worker.fetch(
-      get(`/auth/emseapea/signin?return_to=${encodeURIComponent(path)}`),
-      ENV,
-    );
-    const flow = new URLSearchParams(cookieValueOf(started, '__Host-emseapea_flow'));
-    const back = await worker.fetch(
-      new Request(`${CALLBACK}?code=c&state=${encodeURIComponent(flow.get('state'))}`, {
-        headers: { cookie: `__Host-emseapea_flow=${encodeURIComponent(flow.toString())}` },
-      }),
-      ENV,
-    );
+    const { back } = await signInAndGetCookies(path);
     const location = back.headers.get('location');
     // The whole address, so nothing is left for a browser to read its own way.
     assert.equal(location, new URL(CALLBACK).origin + path);
@@ -335,32 +350,13 @@ test('a return_to that is still encoded once read stays on this app', async () =
 });
 
 test('a same-origin return_to is honoured, so sign-in returns you where you were', async () => {
-  const started = await worker.fetch(get('/auth/emseapea/signin?return_to=/me/google-files'), ENV);
-  const flow = new URLSearchParams(cookieValueOf(started, '__Host-emseapea_flow'));
-  const state = new URL(started.headers.get('location')).searchParams.get('state');
-  const back = await worker.fetch(
-    new Request(`${CALLBACK}?code=c&state=${encodeURIComponent(state)}`, {
-      headers: { cookie: `__Host-emseapea_flow=${encodeURIComponent(flow.toString())}` },
-    }),
-    ENV,
-  );
+  const { back } = await signInAndGetCookies('/me/google-files');
   assert.equal(back.headers.get('location'), new URL('/me/google-files', CALLBACK).href);
 });
 
 test('a path that tidies itself into two slashes is still sent as an address on this app', async () => {
   for (const path of ['/.//evil.example', '/a/..//evil.example']) {
-    const started = await worker.fetch(
-      get(`/auth/emseapea/signin?return_to=${encodeURIComponent(path)}`),
-      ENV,
-    );
-    const flow = cookieValueOf(started, '__Host-emseapea_flow');
-    const state = new URLSearchParams(flow).get('state');
-    const back = await worker.fetch(
-      new Request(`${CALLBACK}?code=c&state=${encodeURIComponent(state)}`, {
-        headers: { cookie: `__Host-emseapea_flow=${encodeURIComponent(flow)}` },
-      }),
-      ENV,
-    );
+    const { back } = await signInAndGetCookies(path);
     const { origin } = new URL(CALLBACK);
     assert.equal(back.headers.get('location'), `${origin}//evil.example`);
   }
@@ -415,10 +411,7 @@ test('EMS-324: and the header is checked too — precedence is not exemption', a
 test('a browser with no session is sent to sign in — and the gateway is NOT called', async () => {
   const res = await worker.fetch(get('/me/google-files', { accept: 'text/html' }), ENV);
   assert.equal(res.status, 302);
-  assert.equal(
-    res.headers.get('location'),
-    `${APP}/auth/emseapea/signin?return_to=%2Fme%2Fgoogle-files`,
-  );
+  assert.equal(res.headers.get('location'), '/auth/emseapea/signin?return_to=%2Fme%2Fgoogle-files');
   // A redirect is not a weaker call. It is no call.
   assert.equal(gatewayCalls().length, 0);
 });
@@ -439,6 +432,8 @@ test('signing out clears the cookie and hands the token back', async () => {
     ENV,
   );
   assert.equal(res.status, 302);
+  // Not `/`: that is behind sign-in, and would sign them straight back in.
+  assert.equal(res.headers.get('location'), '/auth/emseapea/signed-out');
   assert.ok(setCookie(res, '__Host-emseapea_person').includes('Max-Age=0'));
   const revoked = calls.find((c) => c.url === REVOKE);
   assert.ok(revoked, 'the token was left live at the control plane');
@@ -459,9 +454,10 @@ test('signing out succeeds even when the control plane is unreachable', async ()
 
 // ── An app that was never given a client id (AC3) ──────────────────────────
 
-test('an app with no bound client id still serves', async () => {
+test('an app with no bound client id serves its open pages, and says what is missing', async () => {
   assert.equal(signInConfigured(ENV_WITHOUT_SIGNIN), false);
-  const res = await worker.fetch(get('/'), ENV_WITHOUT_SIGNIN);
+  const env = { ...ENV_WITHOUT_SIGNIN, EMSEAPEA_OPEN_PAGES: '/' };
+  const res = await worker.fetch(get('/'), env);
   assert.equal(res.status, 200);
   assert.match(await res.text(), /not configured/i);
   assert.equal(calls.length, 0, 'an unconfigured app must not call anything');
@@ -512,6 +508,32 @@ test('a browser on an unconfigured app is refused, never redirected into nothing
     get('/me/google-files', { accept: 'text/html' }),
     ENV_WITHOUT_SIGNIN,
   );
-  assert.equal(res.status, 401);
+  assert.equal(res.status, 503);
+  assert.match(await res.text(), /not configured/i);
   assert.equal(gatewayCalls().length, 0);
+});
+
+// ── An app behind Azure, which takes https off before the app ─────────────
+
+test('sign-in names the https address emseapea registered when the app is reached over http', async () => {
+  const over = (path, headers) => new Request(`http://app.example${path}`, { headers });
+  const started = await worker.fetch(over('/auth/emseapea/signin?return_to=/rota?week=2'), ENV);
+  const { state, cookie } = flowOf(started);
+  const asked = new URL(started.headers.get('location')).searchParams;
+  assert.equal(asked.get('redirect_uri'), CALLBACK);
+  const back = await worker.fetch(
+    over(`/auth/emseapea/callback?code=c&state=${state}`, { cookie }),
+    ENV,
+  );
+  assert.equal(
+    new URLSearchParams(calls.find((c) => c.url === TOKEN).body).get('redirect_uri'),
+    CALLBACK,
+  );
+  assert.equal(back.headers.get('location'), `${APP}/rota?week=2`);
+  // A developer's own machine really is http.
+  const local = await worker.fetch(new Request('http://localhost:8787/auth/emseapea/signin'), ENV);
+  assert.equal(
+    new URL(local.headers.get('location')).searchParams.get('redirect_uri'),
+    'http://localhost:8787/auth/emseapea/callback',
+  );
 });

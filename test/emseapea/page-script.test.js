@@ -17,7 +17,7 @@
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
-import { frontDoor } from '../../src/emseapea/front-door.js';
+import { frontDoor } from './worker.js';
 import {
   PAGE_HEADER,
   PAGE_SCRIPT,
@@ -31,6 +31,7 @@ const APP = 'https://app.example';
 const ENV = {
   EMSEAPEA_URL: 'https://control-plane.example',
   EMSEAPEA_CLIENT_ID: 'emapp_placeholder-app-id',
+  EMSEAPEA_OPEN_PAGES: '/ /file',
 };
 const PERSON = 'placeholder-person-token-not-a-real-one';
 const TOKEN_COOKIE = '__Host-emseapea_person';
@@ -77,7 +78,11 @@ function app(answer = () => new Response('{"saved":true}')) {
       return answer(request);
     },
   });
-  return { seen, worker, ask: (path, init) => worker.fetch(new Request(`${APP}${path}`, init), ENV) };
+  return {
+    seen,
+    worker,
+    ask: (path, init) => worker.fetch(new Request(`${APP}${path}`, init), ENV),
+  };
 }
 
 const html = (body, headers = {}) =>
@@ -89,20 +94,36 @@ test('a page served to somebody signed in starts with the script, and is otherwi
   assert.equal(await res.text(), PAGE.replace('<head>', `<head>${TAG}`));
   assert.equal(res.headers.get('etag'), null);
   assert.equal(res.headers.get('content-length'), null);
-  assert.equal(res.headers.get('cache-control'), 'private, no-cache');
+  assert.equal(res.headers.get('cache-control'), 'private, no-store');
 });
 
-test('a page the app said must not be stored is still not stored', async () => {
-  for (const [said, served] of [
-    ['no-store', 'no-store'],
-    ['private, No-Store', 'private, No-Store'],
-    ['public, max-age=600', 'private, no-cache'],
-  ]) {
-    const { ask } = app(() => html(PAGE, { 'cache-control': said }));
-    const res = await ask('/', { headers: { cookie: SIGNED_IN } });
-    assert.match(await res.text(), /page\.js/);
-    assert.equal(res.headers.get('cache-control'), served);
-  }
+test('a page kept as a visitor is not "not changed" to somebody signed in', async () => {
+  const { worker } = app();
+  const asked = [];
+  const ASSETS = {
+    fetch: async (request) => {
+      asked.push(request.headers.get('if-none-match'));
+      return request.headers.has('if-none-match')
+        ? new Response(null, { status: 304, headers: { etag: '"1"' } })
+        : html(PAGE, { etag: '"1"' });
+    },
+  };
+  const visit = (cookie) =>
+    worker.fetch(
+      new Request(`${APP}/`, {
+        headers: {
+          'if-none-match': '"1"',
+          'if-modified-since': 'x',
+          ...(cookie ? { cookie } : {}),
+        },
+      }),
+      { ...ENV, ASSETS },
+    );
+  assert.equal((await visit()).status, 304);
+  const res = await visit(SIGNED_IN);
+  assert.equal(res.status, 200);
+  assert.match(await res.text(), /page\.js/);
+  assert.deepEqual(asked, ['"1"', null]);
 });
 
 test('a visitor gets the page as the app made it', async () => {
@@ -174,11 +195,19 @@ test('a marked call whose sign-in emseapea no longer stands behind is refused to
   assert.deepEqual(seen, []);
 });
 
-test('a visitor’s call, with no mark, reaches the app as a visitor’s', async () => {
+test('a marked call is told its sign-in has ended even at an open page', async () => {
+  const { ask, seen } = app();
+  const res = await ask('/', { headers: { [PAGE_HEADER]: 'signed-in' } });
+  assert.equal(res.headers.get(SIGN_IN_ENDED_HEADER), 'ended');
+  assert.deepEqual(seen, []);
+});
+
+test('a visitor’s call, with no mark, is refused without that word', async () => {
   const { ask, seen } = app();
   const res = await ask('/save', { method: 'POST' });
-  assert.equal(res.status, 200);
-  assert.deepEqual(seen, ['anonymous']);
+  assert.equal(res.status, 401);
+  assert.equal(res.headers.get(SIGN_IN_ENDED_HEADER), null);
+  assert.deepEqual(seen, []);
 });
 
 test('a marked call from somebody signed in reaches the app', async () => {

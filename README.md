@@ -51,8 +51,12 @@ emseapea provisioning broker. It comes with:
 - A worked example of an on-behalf-of call — a person reading their own Google
   Drive files — in `src/emseapea/example.js`, and tests in `test/`. Run them
   with `npm test` (Node's own test runner; there are no dependencies to install).
+  Test your app with `yourApp` from `test/emseapea/your-app.js`, which asks it as
+  somebody signed in or signed out.
 - **Sign-in with emseapea, already wired.** A person opens the app, signs in to
   your organization's emseapea, and the app calls the gateway as *them*.
+- **Every page is behind that sign-in**, except the ones you name. See **Open
+  pages**.
 
 Build whatever the approved intent describes. Every deploy goes through the
 emseapea deploy gate.
@@ -82,13 +86,18 @@ const res = await callGateway(env, '/u/google/drive/v3/files', viewer.token);
 ```
 
 Reach the app's own storage, if it was granted any, with `callStorage`. The
-storage key is in `CONNECTORS.md`. No person is sent: nobody signs in to it.
+storage key is in `CONNECTORS.md`. Say who it is for with `viewer.token`, last:
+an app that is not for everyone will be refused a call that names nobody. The
+storage itself is never told who it was. Encode a file's name with
+`encodeURIComponent`: a path that would arrive as another one (`..`, `#`) is
+refused.
 
 ```js
 import { callStorage } from './emseapea/gateway.js';
 
-await callStorage(env, '/u/<storage key>/invoices/2026-01.csv', { method: 'PUT', body: 'date,amount' });
-const file = await callStorage(env, '/u/<storage key>/invoices/2026-01.csv');
+const path = '/u/<storage key>/invoices/2026-01.csv';
+await callStorage(env, path, { method: 'PUT', body: 'date,amount' }, viewer.token);
+const file = await callStorage(env, path, {}, viewer.token);
 ```
 
 Neither call names a key. On Cloudflare both go through the binding; elsewhere
@@ -108,12 +117,53 @@ they send `CREDENTIAL_HANDLE` for you.
 - Every request reaches the Worker first; files are served after the front door,
   by `src/front-end.js`, with a Content-Security-Policy. A file in `public/`
   answers a GET or HEAD before `src/app.js` is asked.
+- **Files are behind sign-in too**, also a stylesheet or an image, unless they
+  are **open pages** (below).
 - Scripts and stylesheets load from this app, plus `scriptSites`. Each listed
   site is shown to whoever approves the app. An unlisted one stops the publish.
 - No inline `<script>`. No keys in any file here — every file is sent to every
   browser.
 - Up to 500 files, 20 MB in all, 5 MB a file.
 - Vite or React: build into `dist/public/`, keep `dist/index.js` as the Worker.
+- A web app manifest is fetched without cookies: write
+  `<link rel="manifest" crossorigin="use-credentials" href="…">`, or open it.
+
+## Open pages
+
+Every page, file and route needs sign-in. To open some to anybody, for example a
+landing page and what it needs, name them in `package.json`:
+
+```json
+"emseapea": { "openPages": ["/", "/styles.css", "/logo.svg", "/welcome/*"] }
+```
+
+- **Name only what a landing page needs.** Anybody with the address can read an
+  open page. Never put anything private there.
+- An exact address, or a folder ending in `/*`, which opens everything under it
+  but not the folder's own address. `/*` alone is refused.
+- Capitals and a final `/` count: `/about` does not open `/About` or `/about/`.
+  An address with an encoded character (`%20`) is never open.
+- Up to 50 entries of 200 characters, 4,000 characters in all. A mistake stops
+  the publish and is named.
+- Whoever approves the publish sees the list. Changing it is a new publish.
+- Only `GET` and `HEAD`. What is after a `?` is not looked at.
+- At an open page `viewer.outcome` can be `anonymous`. Everywhere else it is
+  `verified`.
+- A stylesheet whose name changes with every build: put what the landing page
+  needs in one folder and open that.
+
+**Only `package.json` opens a page.** The front door makes its own copy of the
+settings before your code loads. Changing `env` changes nothing about who gets
+in, and the checks refuse code that names the setting, or takes `env` from
+`cloudflare:workers`. Use the `env` that `fetch(request, env, …)` is handed.
+
+Somebody not signed in who opens any other page is sent to sign in and comes
+back to it. Anything else, such as a call from a script, gets a `401`, whether
+or not there is anything at that address.
+
+**Nothing behind sign-in is kept by a browser or a cache.** The front door sends
+`Cache-Control: private, no-store` with it, also when your code says otherwise.
+Not covered: what is already on a screen, and a service worker your app installs.
 
 ## Two headers, and they are not interchangeable
 
@@ -156,15 +206,14 @@ org buys nothing.
    | --- | --- |
    | `GET /auth/emseapea/signin` | Starts the flow. `?return_to=/some/path` comes back here afterwards. |
    | `GET /auth/emseapea/callback` | Where emseapea returns the person. **Fixed by emseapea** — it is the only redirect URI registered for this app. Do not change the path. |
-   | `GET /auth/emseapea/signout` | Clears the session and hands the token back. |
+   | `GET /auth/emseapea/signout` | Clears this app's session, hands the token back, and ends on a page that says so. Their emseapea sign-in lasts, so opening the app again signs them in, often without asking. |
+
+   Everything under `/auth/emseapea/` is the front door's. Your app is never
+   asked for an address there.
 
 If a person has not signed in, a browser hitting `/me/google-files` is sent to
 sign in; anything else gets a 401. Neither ever falls back to calling as nobody
-in particular, and neither should anything you add.
-
-**Signing somebody in is not the same as keeping anybody out.** A session this
-app has not verified is a session nothing has verified — see **The front door**
-below, and read it before you serve anything.
+in particular, and neither should anything you add at an open page.
 
 ### How it works, in the order it happens
 
@@ -229,9 +278,9 @@ nothing to build:
   does not keep anybody signed in. With nobody at the page it is refused or held
   back, the line is shown, and the next key, click or touch renews the sign-in.
   A held form is not sent by itself afterwards.
-- **An app open to visitors:** somebody who was never signed in gets no script,
-  and their calls reach `src/app.js` as before. Somebody whose sign-in ended is
-  not turned into a visitor mid-page. Reloading makes them one.
+- **At an open page**, somebody who was never signed in gets no script. Somebody
+  whose sign-in ended is not turned into a visitor mid-page. Reloading makes
+  them one.
 - Not covered: a form sent after the sign-in was ended early from Emseapea, a
   form sent from script with `form.submit()`, `sendBeacon`, WebSockets, and
   calls from a web worker.
@@ -282,18 +331,13 @@ There are **three** answers, and keeping them apart is the point:
 | nobody could be asked, or `client_id` is missing | refuse `503` |
 
 The last row is the one worth arguing about, so: *we could not check* is not
-*it is fine*. An app with no `EMSEAPEA_URL`, or one whose control plane is
-unreachable, does not act on a token — it still serves its front page and says
-what is missing. That is a change from how this app used to behave, and it is
-the change that closes the door.
+*it is fine*. An app whose control plane is unreachable serves nothing to
+anybody who presents a token, also at an open page.
 
-**Anonymous is not refused.** Presenting nothing is not the same as presenting
-something bad, and a door that 401'd everybody who presented nothing would
-refuse its own home page.
+**Presenting nothing** gets the open pages and nothing else. So does a sign-in
+that is no longer good: its cookie is cleared, and a page is sent to sign in.
 
-`verifyViewer(request, env)` is the check and `refuseUnverified(seen)` is the
-policy, deliberately two functions: a route of yours can have a different policy
-without reimplementing the check. **The worked example verifies for itself even
+`verifyViewer(request, env)` is the check. **The worked example verifies for itself even
 though the handler already did** — your first route will be a copy of it, and a
 copy that only checks because something else remembered to is a copy that stops
 checking the moment it is pasted somewhere new.
@@ -331,14 +375,11 @@ person's own one-time step. Google Workspace access comes from a domain-wide
 delegation an administrator sets up: there is nothing there for a person to
 press, and emseapea's connect route refuses any other system.
 
-## An app with no `EMSEAPEA_CLIENT_ID` still serves
+## An app with no `EMSEAPEA_CLIENT_ID` serves only its open pages
 
 Sign-in needs two variables that arrive from the deploy: `EMSEAPEA_URL` and
-`EMSEAPEA_CLIENT_ID`. An app deployed before they existed, or into an
-environment with no control plane address, does not get them — and still
-serves. It says sign-in is not configured, and carries on relaying a person
-token that arrives on the request. Nothing here fails closed on a variable it
-never got.
+`EMSEAPEA_CLIENT_ID`. Without them nobody can sign in, so everything else says
+that sign-in is not configured.
 
 ## This applies to repositories created from here on
 

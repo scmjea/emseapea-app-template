@@ -35,13 +35,46 @@
  *
  * THE APP'S OWN STORAGE (emseapea EMS-622) is not a system, and nobody signs in
  * to it, so it has its own call: `callStorage`. It reaches the gateway the same
- * way, sends no person, and only reaches the storage this app was granted.
+ * way and only reaches the storage this app was granted. The person is said here
+ * too, so that emseapea can refuse a call for somebody the app is not for
+ * (emseapea D456). They are never told to the storage itself.
  */
-import { PERSON_HEADER } from './env.js';
+import { own, PERSON_HEADER } from './env.js';
 
 /** The host a binding is called on. A binding ignores it; it is here only so
  *  the request has a URL. */
 const BINDING_ORIGIN = 'https://gateway.binding';
+
+/**
+ * The path as it will arrive, or an error when that is not the path as written.
+ * `..`, `%2e%2e` and `\\` are resolved on the way out, so what was checked would
+ * not be what was called: `/u/<storage>/../google/` is a call to Google, with the
+ * person attached. And `#` ends an address, so `a#b.csv` would arrive as `a`.
+ * Everything below works on the answer and never on the text.
+ */
+function gatewayPath(path, say) {
+  const [asked] = String(path).split('?');
+  if (!asked.startsWith('/u/')) throw new Error(say);
+  const url = new URL(String(path), BINDING_ORIGIN);
+  const [before, after] = [asked, url.pathname].map((p) => p.split('/').map(plainly));
+  const changed = url.hash !== '' || String(path).endsWith('#');
+  if (changed || url.origin !== BINDING_ORIGIN || before.join('\n') !== after.join('\n')) {
+    throw new Error(
+      `${say}. This one would arrive as another path: write it without ".." or "\\", and ` +
+        'encode the name with encodeURIComponent',
+    );
+  }
+  return { system: url.pathname.split('/')[2], path: url.pathname + url.search };
+}
+
+/** One part of a path, decoded: a space is the same path written another way. */
+function plainly(part) {
+  try {
+    return decodeURIComponent(part);
+  } catch {
+    return part;
+  }
+}
 
 /**
  * One call through the gateway, on behalf of one person.
@@ -57,10 +90,10 @@ const BINDING_ORIGIN = 'https://gateway.binding';
  */
 export async function callGateway(env, path, personToken, init = {}) {
   if (!personToken) throw new Error('callGateway needs the signed-in person');
-  if (!String(path).startsWith('/u/')) throw new Error('callGateway takes a /u/<system>/ path');
-  const headers = new Headers(init.headers);
+  const to = gatewayPath(path, 'callGateway takes a /u/<system>/ path');
+  const headers = new Headers(own(init).headers);
   headers.set(PERSON_HEADER, personToken);
-  return send(env, path, headers, init);
+  return send(env, to.path, headers, init);
 }
 
 /**
@@ -72,30 +105,31 @@ export async function callGateway(env, path, personToken, init = {}) {
  * Anything else is refused here, before a request is made: this is not a way
  * to call a system as nobody. Systems go through `callGateway`.
  *
- * Nobody signs in to an app's own storage, so no person is sent, even one put
- * in `init.headers`. The gateway learns which app is calling exactly as it
- * does for `callGateway`: the binding on Cloudflare, the deployed key
- * elsewhere.
+ * `personToken` is `viewer.token`: whoever the call is for. Leave it out only
+ * where there is nobody, at an open page or in work nobody asked for. An app
+ * that is not for everyone will be refused such a call (emseapea D456). A person
+ * put in `init.headers` is dropped: this argument is the one way to name one.
  */
-export async function callStorage(env, path, init = {}) {
-  const key = /^\/u\/([^/?#]+)/.exec(String(path))?.[1];
-  if (!key) throw new Error('callStorage takes a /u/<storage key>/ path');
+export async function callStorage(env, path, init = {}, personToken = undefined) {
+  const { system: key, path: to } = gatewayPath(path, 'callStorage takes a /u/<storage key>/ path');
   if (!grantedStorageKeys(env).includes(key)) {
     throw new Error(
       `callStorage reaches only this app's own storage, and "${key}" is not in ` +
         'EMSEAPEA_STORAGE. Call a system with callGateway.',
     );
   }
-  const headers = new Headers(init.headers);
+  const headers = new Headers(own(init).headers);
   headers.delete(PERSON_HEADER);
-  return send(env, path, headers, init);
+  if (personToken) headers.set(PERSON_HEADER, personToken);
+  return send(env, to, headers, init);
 }
 
 /** The storage keys the deploy granted this app (`EMSEAPEA_STORAGE`, JSON). */
-function grantedStorageKeys(env) {
+function grantedStorageKeys(given) {
+  const env = own(given);
   try {
     const granted = JSON.parse(env.EMSEAPEA_STORAGE ?? '[]');
-    return Array.isArray(granted) ? granted.map((g) => g?.key).filter(Boolean) : [];
+    return Array.isArray(granted) ? granted.map((g) => own(g).key).filter(Boolean) : [];
   } catch {
     return [];
   }
@@ -106,15 +140,16 @@ function grantedStorageKeys(env) {
  * one, and the key only when it did not. A key the caller put in the headers
  * is always dropped, and a redirect is answered, never followed (D397).
  */
-async function send(env, path, headers, init) {
+async function send(given, path, headers, init) {
+  const env = own(given);
   headers.delete('authorization');
   if (!headers.has('accept')) headers.set('accept', 'application/json');
-  const request = { ...init, headers, redirect: 'manual' };
+  const request = own({ ...init, headers, redirect: 'manual' });
 
-  if (env?.EMSEAPEA_GATEWAY) {
+  if (env.EMSEAPEA_GATEWAY) {
     return env.EMSEAPEA_GATEWAY.fetch(new Request(new URL(path, BINDING_ORIGIN), request));
   }
-  if (!env?.GATEWAY_URL || !env?.CREDENTIAL_HANDLE) {
+  if (!env.GATEWAY_URL || !env.CREDENTIAL_HANDLE) {
     throw new Error(
       'This app was given no way to reach its gateway. Redeploy it through emseapea.',
     );

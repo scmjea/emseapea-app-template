@@ -29,7 +29,7 @@ import {
  * decides what that person may see. Swap `google` and the path for any other
  * system listed in this repo's CONNECTORS.md.
  */
-export async function myGoogleFiles(request, env, seen) {
+export async function myGoogleFiles(request, env, seen, fetchImpl) {
   /**
    * `seen` is passed in by the handler at the bottom, which has already run the
    * front door for this request. It is OPTIONAL, and this function verifies for
@@ -38,17 +38,18 @@ export async function myGoogleFiles(request, env, seen) {
    * and a copy that only checks the viewer because something ELSE remembered to
    * is a copy that stops checking the moment it is pasted somewhere new.
    */
-  const viewer = seen ?? (await verifyViewer(request, env));
+  const viewer = seen ?? (await verifyViewer(request, env, fetchImpl));
   const refusal = refuseUnverified(viewer);
   if (refusal) return refusal;
   const personToken = viewer.outcome === 'verified' ? viewer.token : undefined;
   if (!personToken) {
-    // A browser that has not signed in is SENT to sign in. The gateway is
-    // still not called — a redirect is not a weaker request, it is no request.
+    // The front door has already sent somebody not signed in to sign in, unless
+    // this address is one of the app's open pages. A browser is SENT to sign in.
+    // The gateway is still not called — a redirect is not a weaker request, it
+    // is no request.
     if (signInConfigured(env) && wantsHtml(request)) {
-      const to = new URL(SIGNIN_PATH, request.url);
-      to.searchParams.set('return_to', new URL(request.url).pathname);
-      return new Response(null, { status: 302, headers: { location: to.toString() } });
+      const back = new URLSearchParams({ return_to: new URL(request.url).pathname });
+      return new Response(null, { status: 302, headers: { location: `${SIGNIN_PATH}?${back}` } });
     }
     // Anything else is refused, not downgraded. There is no weaker version of
     // this request worth making, because a call that reached Google as
@@ -83,20 +84,17 @@ export async function myGoogleFiles(request, env, seen) {
   return json(body ?? {}, 200);
 }
 
-/** The front page: whichever of the three states this app is actually in. */
+/** The front page: whichever of the three states this app is actually in. The
+ *  two for nobody signed in are only seen where `/` is an open page. */
 export function home(request, env, seen) {
   const signedIn = seen?.outcome === 'verified';
   if (!signInConfigured(env)) {
-    // AC3: an app deployed before sign-in existed, or into an environment with
-    // no control plane, SERVES. It just cannot sign anybody in.
     return page(
       new Headers(),
       200,
       'Hello from a governed emseapea app.\n\n' +
         'Signing people in is not configured here: this app was not given ' +
-        'EMSEAPEA_URL and EMSEAPEA_CLIENT_ID. Redeploy it through emseapea to get them. ' +
-        'Until then, GET /me/google-files still works for a caller that forwards an ' +
-        'X-Emseapea-Person header.',
+        'EMSEAPEA_URL and EMSEAPEA_CLIENT_ID. Redeploy it through emseapea to get them.',
     );
   }
   if (signedIn) {

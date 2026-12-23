@@ -18,7 +18,7 @@ import {
   withSecurityHeaders,
 } from '../../src/emseapea/headers.js';
 import { escapeHtml, htmlPage } from '../../src/emseapea/shell.js';
-import { frontDoor } from '../../src/emseapea/front-door.js';
+import { frontDoor } from './worker.js';
 
 const PERSON = 'placeholder-person-token-not-a-real-one';
 const FALLBACK_ENV = {
@@ -93,7 +93,10 @@ test('a key the caller put in the headers is dropped, whichever way the call goe
 
 test('nowhere to send it is an error, not a call', async () => {
   assert.equal(gatewayConfigured({}), false);
-  await assert.rejects(() => callGateway({}, '/u/google/drive/v3/files', PERSON), /no way to reach/);
+  await assert.rejects(
+    () => callGateway({}, '/u/google/drive/v3/files', PERSON),
+    /no way to reach/,
+  );
 });
 
 test('only gateway paths are accepted', async () => {
@@ -106,11 +109,14 @@ test('only gateway paths are accepted', async () => {
 
 test('every response leaves with the security headers and the core marker', async () => {
   const worker = frontDoor({ fetch: async () => new Response('hello') });
-  const res = await worker.fetch(new Request('https://app.example/'), {});
-  for (const [name, value] of Object.entries(SECURITY_HEADERS)) {
-    assert.equal(res.headers.get(name), value, name);
+  const env = { EMSEAPEA_OPEN_PAGES: '/' };
+  for (const path of ['/', '/private', '/auth/emseapea/signed-out', '/auth/emseapea/nothing']) {
+    const res = await worker.fetch(new Request(`https://app.example${path}`), env);
+    for (const [name, value] of Object.entries(SECURITY_HEADERS)) {
+      assert.equal(res.headers.get(name), value, name);
+    }
+    assert.equal(res.headers.get('x-emseapea-template'), TEMPLATE_CORE_MARKER);
   }
-  assert.equal(res.headers.get('x-emseapea-template'), TEMPLATE_CORE_MARKER);
 });
 
 test('a header the app set itself is kept', () => {
@@ -137,7 +143,8 @@ test('an app that throws, or answers nothing, gets a 500 with the headers on', a
     },
     { fetch: async () => 'not a response' },
   ]) {
-    const res = await frontDoor(app).fetch(new Request('https://app.example/'), {});
+    const env = { EMSEAPEA_OPEN_PAGES: '/' };
+    const res = await frontDoor(app).fetch(new Request('https://app.example/'), env);
     assert.equal(res.status, 500);
     assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
   }
