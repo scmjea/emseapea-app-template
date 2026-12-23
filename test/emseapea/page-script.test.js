@@ -77,7 +77,7 @@ function app(answer = () => new Response('{"saved":true}')) {
       return answer(request);
     },
   });
-  return { seen, ask: (path, init) => worker.fetch(new Request(`${APP}${path}`, init), ENV) };
+  return { seen, worker, ask: (path, init) => worker.fetch(new Request(`${APP}${path}`, init), ENV) };
 }
 
 const html = (body, headers = {}) =>
@@ -90,6 +90,19 @@ test('a page served to somebody signed in starts with the script, and is otherwi
   assert.equal(res.headers.get('etag'), null);
   assert.equal(res.headers.get('content-length'), null);
   assert.equal(res.headers.get('cache-control'), 'private, no-cache');
+});
+
+test('a page the app said must not be stored is still not stored', async () => {
+  for (const [said, served] of [
+    ['no-store', 'no-store'],
+    ['private, No-Store', 'private, No-Store'],
+    ['public, max-age=600', 'private, no-cache'],
+  ]) {
+    const { ask } = app(() => html(PAGE, { 'cache-control': said }));
+    const res = await ask('/', { headers: { cookie: SIGNED_IN } });
+    assert.match(await res.text(), /page\.js/);
+    assert.equal(res.headers.get('cache-control'), served);
+  }
 });
 
 test('a visitor gets the page as the app made it', async () => {
@@ -182,6 +195,22 @@ test('the app cannot say "your sign-in has ended" itself', async () => {
   const { ask } = app(() => new Response('no', { headers: { [SIGN_IN_ENDED_HEADER]: 'ended' } }));
   const res = await ask('/save', { headers: { cookie: SIGNED_IN } });
   assert.equal(res.headers.get(SIGN_IN_ENDED_HEADER), null);
+});
+
+test('nor can a file in public/, to somebody signed in or a visitor', async () => {
+  const { worker, seen } = app();
+  for (const type of ['text/html', 'application/json']) {
+    const ASSETS = {
+      fetch: async () =>
+        new Response(PAGE, { headers: { 'content-type': type, [SIGN_IN_ENDED_HEADER]: 'ended' } }),
+    };
+    for (const headers of [{}, { cookie: SIGNED_IN }]) {
+      const res = await worker.fetch(new Request(`${APP}/file`, { headers }), { ...ENV, ASSETS });
+      assert.equal(res.status, 200);
+      assert.equal(res.headers.get(SIGN_IN_ENDED_HEADER), null);
+    }
+  }
+  assert.deepEqual(seen, []);
 });
 
 test('signing in sets a cookie the page can read that says only "yes", for as long as the token’s', async () => {

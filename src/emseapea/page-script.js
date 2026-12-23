@@ -93,7 +93,8 @@ export const PAGE_SCRIPT = `(() => {
   const SENT = 'emseapea-renewal-sent';
   let sent = '';
 
-  let lastUse = Date.now();
+  // Never, until a key, click or touch: a page that reloads itself is not in use.
+  let lastUse = 0;
   let lastAsked = 0;
   let asking;
 
@@ -256,17 +257,26 @@ export const PAGE_SCRIPT = `(() => {
     return send.call(this, body);
   };
 
+  // Forms waiting for a renewal. Save pressed twice meanwhile is one save.
+  const held = new WeakSet();
   // Capture on window: before the app's own handlers, which may clear the form.
   window.addEventListener('submit', (event) => {
     const by = event.submitter;
-    const method = by && by.hasAttribute('formmethod') ? by.formMethod : event.target.method;
-    if (String(method).toLowerCase() !== 'post' || signedIn()) return;
+    const form = event.target;
+    const method = by && by.hasAttribute('formmethod') ? by.formMethod : form.method;
+    if (String(method).toLowerCase() !== 'post') return;
+    // Held first: the cookie is back a moment before the form is sent again.
+    if (!held.has(form) && signedIn()) return;
     event.preventDefault();
     event.stopImmediatePropagation();
-    const form = event.target;
-    if (!renews()) check();
-    // Asked for again, so the app's own handlers see it once, now.
-    else renew().then((came) => { if (came) form.requestSubmit(by); });
+    if (held.has(form)) return;
+    if (!renews()) return check();
+    held.add(form);
+    renew().then((came) => {
+      held.delete(form);
+      // Asked for again, so the app's own handlers see it once, now.
+      if (came) form.requestSubmit(by);
+    });
   }, true);
 
   for (const type of ['pointerdown', 'keydown']) {
@@ -354,6 +364,9 @@ export function withoutValidators(response) {
   const page = new Response(response.body, response);
   page.headers.delete('etag');
   page.headers.delete('last-modified');
-  page.headers.set('cache-control', 'private, no-cache');
+  // `no-store` is stricter, and is the app's to ask for.
+  if (!/\bno-store\b/i.test(page.headers.get('cache-control') ?? '')) {
+    page.headers.set('cache-control', 'private, no-cache');
+  }
   return page;
 }

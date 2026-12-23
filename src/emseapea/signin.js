@@ -410,7 +410,7 @@ export async function startSignIn(request, env, fetchImpl = fetch) {
   // Ties the callback to THIS browser's sign-in: a code delivered without the
   // matching cookie is somebody else's, and is refused below.
   const state = randomToken(16);
-  const returnTo = safeReturnTo(new URL(request.url).searchParams.get('return_to'));
+  const returnTo = safeReturnTo(new URL(request.url).searchParams.get('return_to'), request);
 
   const authorize = new URL(endpoints.authorization);
   authorize.searchParams.set('response_type', 'code');
@@ -485,7 +485,7 @@ export async function completeSignIn(request, env, fetchImpl = fetch) {
   // A key left by an earlier sign-in is not this one's.
   if (!body[RENEWAL_KEY_FIELD]) forgetKey(headers);
   keepSession(headers, body, false);
-  headers.set('location', safeReturnTo(flow.get('returnTo')));
+  headers.set('location', safeReturnTo(flow.get('returnTo'), request));
   return new Response(null, { status: 302, headers });
 }
 
@@ -653,12 +653,17 @@ function callbackUriFor(request) {
 }
 
 /** Where to go after signing in. Never off-site, and never to another host. */
-function safeReturnTo(value) {
+function safeReturnTo(value, request) {
   const path = String(value ?? '');
   // A single leading slash only: `//evil.example` and `/\evil.example` are
   // both read by browsers as another host.
   if (!/^\/[^/\\]/.test(path)) return '/';
-  return path;
+  // A browser drops tabs and line breaks from an address, so one of them
+  // between two slashes would hide the second from the line above.
+  if (/\p{Cc}/u.test(path)) return '/';
+  // And the browser's own reading of it, whatever the lines above missed.
+  const { origin } = new URL(request.url);
+  return new URL(path, origin).origin === origin ? path : '/';
 }
 
 /** URL-safe random, from the platform CSPRNG — never `Math.random`. */

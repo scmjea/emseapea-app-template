@@ -434,15 +434,31 @@ test('the page renews in its last ten minutes while somebody is using it, and no
 
 test('a page nobody is using is not kept signed in, even one that polls', async () => {
   const page = openPage();
+  await page.touch();
   await page.after(55);
   await page.after(15);
   await page.window.fetch('/poll');
   assert.equal(page.renewals(), 0);
   // Nor one behind another tab.
   const hidden = openPage({ left: 120 });
+  await hidden.touch();
   hidden.document.visibilityState = 'hidden';
   await hidden.after(1);
   assert.equal(hidden.renewals(), 0);
+});
+
+test('a page that reloads itself with nobody there renews nothing, before or after the hour', async () => {
+  const shared = {};
+  for (let i = 0; i < 40; i += 1) {
+    const page = openPage({ left: 1200, shared });
+    await page.after(1);
+    await page.window.fetch('/poll');
+    assert.equal(page.renewals(), 0);
+  }
+  // Somebody sits down at it.
+  const page = openPage({ shared });
+  await page.touch();
+  assert.equal(page.renewals(), 1);
 });
 
 test('coming back after the hour, the first touch renews it and no line is shown', async () => {
@@ -456,6 +472,8 @@ test('coming back after the hour, the first touch renews it and no line is shown
 
 test('a call made after the hour waits for the renewal and is sent once', async () => {
   const page = openPage(ended);
+  // The press that made the call, not waited for.
+  page.on.keydown();
   await page.window.fetch('/save', { method: 'POST' });
   assert.deepEqual(page.sent, [RENEW_PATH, '/save']);
   assert.equal(page.body.children.length, 0);
@@ -478,6 +496,41 @@ test('a form sent after the hour is sent once renewed, and held when it cannot b
     assert.equal(form.times, resent);
     assert.equal(page.body.children.length, lines);
   }
+});
+
+test('Save pressed twice during one renewal is one save, and can be pressed again after', async () => {
+  const page = openPage(ended);
+  const ran = [];
+  const press = (form) => {
+    let stopped = false;
+    page.on.submit({
+      target: form,
+      submitter: null,
+      preventDefault() {},
+      stopImmediatePropagation: () => (stopped = true),
+    });
+    // What the page does next, unless it was held: the app's own handler.
+    if (!stopped) ran.push(form.name);
+  };
+  const form = (name) => {
+    const made = { name, method: 'post', requestSubmit: () => press(made) };
+    return made;
+  };
+  const [note, rota] = [form('note'), form('rota')];
+  press(note);
+  // The stand-in answers at once; here the answer is still on its way.
+  page.shared.ends = 0;
+  press(note);
+  press(rota);
+  // The browser has the new cookie before the page has read the answer.
+  page.shared.ends = page.shared.now / 1000 + 3600;
+  press(note);
+  assert.deepEqual(ran, []);
+  await page.settle();
+  assert.deepEqual(ran, ['note', 'rota']);
+  assert.equal(page.renewals(), 1);
+  press(note);
+  assert.deepEqual(ran, ['note', 'rota', 'note']);
 });
 
 test('when renewing is refused, or emseapea is away, the line is shown', async () => {
@@ -539,6 +592,7 @@ test('offline, the key is not sent, so it still works afterwards', async () => {
 
 test('near the 24-hour limit, where a new token ends no later, the page does not keep asking', async () => {
   const page = openPage({ left: 300 });
+  await page.touch();
   await page.after(0);
   assert.equal(page.renewals(), 1);
   page.shared.ends = page.shared.now / 1000 + 300;

@@ -220,6 +220,9 @@ nothing to build:
 - Not covered: a form sent after the sign-in was ended early from Emseapea, a
   form sent from script with `form.submit()`, `sendBeacon`, WebSockets, and
   calls from a web worker.
+- Not covered: a shared computer. Somebody else can sign in from the new tab,
+  come back to this page and save what the first person typed, under their own
+  name.
 - **The renewal key is not yours to use.** It is in its own cookie, taken off
   the request before `src/app.js` or a file in `public/` is asked for.
 

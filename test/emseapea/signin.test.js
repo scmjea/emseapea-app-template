@@ -279,7 +279,20 @@ test('emseapea refusing to issue a token leaves no session behind', async () => 
 });
 
 test('return_to cannot be turned into an open redirect', async () => {
-  for (const hostile of ['//evil.example', '/\\evil.example', 'https://evil.example']) {
+  for (const hostile of [
+    '//evil.example',
+    '/\\evil.example',
+    'https://evil.example',
+    // A browser drops these from an address, which leaves two slashes.
+    '/\t/evil.example',
+    '/\n/evil.example',
+    '/\r/evil.example',
+    '/\r\n/evil.example',
+    '/\t\\evil.example',
+    '\t//evil.example',
+    '/\0/evil.example',
+    '/\x7f/evil.example',
+  ]) {
     const started = await worker.fetch(
       get(`/auth/emseapea/signin?return_to=${encodeURIComponent(hostile)}`),
       ENV,
@@ -293,6 +306,25 @@ test('return_to cannot be turned into an open redirect', async () => {
       ENV,
     );
     assert.equal(back.headers.get('location'), '/', hostile);
+  }
+});
+
+test('a return_to that is still encoded once read stays on this app', async () => {
+  for (const path of ['/%09/evil.example', '/%2F/evil.example', '/%5Cevil.example', '/%0d%0a/x']) {
+    const started = await worker.fetch(
+      get(`/auth/emseapea/signin?return_to=${encodeURIComponent(path)}`),
+      ENV,
+    );
+    const flow = new URLSearchParams(cookieValueOf(started, '__Host-emseapea_flow'));
+    const back = await worker.fetch(
+      new Request(`${CALLBACK}?code=c&state=${encodeURIComponent(flow.get('state'))}`, {
+        headers: { cookie: `__Host-emseapea_flow=${encodeURIComponent(flow.toString())}` },
+      }),
+      ENV,
+    );
+    const location = back.headers.get('location');
+    assert.equal(location, path);
+    assert.equal(new URL(location, CALLBACK).origin, new URL(CALLBACK).origin);
   }
 });
 

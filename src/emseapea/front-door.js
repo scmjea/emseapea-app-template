@@ -125,20 +125,27 @@ async function answer(app, received, env, ctx) {
     const withLine = seen.outcome === 'verified' && signedInHere(request);
     const file = await serveFrontEnd(request, env);
     if (file) {
-      if (withLine) return withPageScript(file);
-      return isPage(file) && signInConfigured(env) ? withoutValidators(file) : file;
+      if (withLine) return withoutOurWord(withPageScript(file));
+      return withoutOurWord(isPage(file) && signInConfigured(env) ? withoutValidators(file) : file);
     }
     const res = await app.fetch(request, env, { viewer: seen, ctx });
     if (!(res instanceof Response)) return json({ error: 'This app answered with nothing.' }, 500);
-    const answer = withLine ? withPageScript(res) : res;
-    if (!answer.headers.has(SIGN_IN_ENDED_HEADER)) return answer;
-    // The front door's word alone: with it, a page knows the app's code never ran.
-    const own = new Response(answer.body, answer);
-    own.headers.delete(SIGN_IN_ENDED_HEADER);
-    return own;
+    return withoutOurWord(withLine ? withPageScript(res) : res);
   } catch (e) {
     return json({ error: e instanceof Error ? e.message : 'Something went wrong.' }, 500);
   }
+}
+
+/**
+ * "Your sign-in has ended" is the front door's word alone: with it, a page
+ * knows the app's code never ran. So it comes off whatever else is served: the
+ * app's answers, and the files in public/.
+ */
+function withoutOurWord(answer) {
+  if (!answer.headers.has(SIGN_IN_ENDED_HEADER)) return answer;
+  const own = new Response(answer.body, answer);
+  own.headers.delete(SIGN_IN_ENDED_HEADER);
+  return own;
 }
 
 function isPage(response) {
