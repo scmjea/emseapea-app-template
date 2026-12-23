@@ -23,9 +23,12 @@ rules:
     severity: ERROR
     # A quoted address that is either an Emseapea gateway's own host
     # (`gw-<environment>-[preview-]<12 hex>.<domain>`) or any host followed by
-    # the gateway's `/u/<system>/` path.
+    # the gateway's `/u/<system>/` path. Not a host whose LAST label is `.example`:
+    # that ending is reserved (RFC 2606) and never resolves, so it is the address
+    # a test makes up. Test folders are not skipped: a built app can import from
+    # them.
     pattern-regex: >-
-      ["'`]https?://(?:gw-[a-z0-9]+-(?:preview-)?[0-9a-f]{12}\.[A-Za-z0-9.-]+|[A-Za-z0-9.-]+(?::[0-9]+)?/u/[a-z0-9_-]+(?:/|["'`]))
+      ["'`]https?://(?![A-Za-z0-9.-]*\.example(?::[0-9]+)?[/"'`])(?:gw-[a-z0-9]+-(?:preview-)?[0-9a-f]{12}\.[A-Za-z0-9.-]+|[A-Za-z0-9.-]+(?::[0-9]+)?/u/[a-z0-9_-]+(?:/|["'`]))
   - id: emseapea-bearer-literal
     message: >-
       A bearer token is written into the code. A key reaches this app from its
