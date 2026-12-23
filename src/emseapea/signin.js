@@ -133,13 +133,12 @@
  * is real and cannot tell whether anything downstream will check. It still
  * SERVES — the home page still answers, and says what is missing.
  *
- * WHAT THIS COSTS ON EVERY REQUEST: two calls to emseapea, the discovery
- * document and then userinfo. Not cached, for the same reason
- * `discoverEndpoints` is not: there is nowhere to keep a cache in an app with
- * no storage, and a cached "this token is good" is a session store with none of
+ * WHAT THIS COSTS ON EVERY REQUEST: one call to emseapea, userinfo. That answer
+ * is never kept: a cached "this token is good" is a session store with none of
  * the ability to end a session. If that cost matters for your app, the answer
  * is to verify once per request at the front door — which is what
- * front-door.js does — and not to skip it.
+ * front-door.js does — and not to skip it. The discovery document, which only
+ * says WHERE to ask, is kept in memory for a few minutes (`discoverEndpoints`).
  */
 import { PERSON_HEADER, signInConfigured } from './env.js';
 import { page } from './shell.js';
@@ -201,14 +200,38 @@ export function personTokenFrom(request) {
 // ───────────────────────────────────────────────────────────────────────────
 
 /**
- * Ask emseapea where its OAuth endpoints are (RFC 8414).
+ * How long a discovery document is kept (emseapea D439). It changes only when
+ * emseapea is deployed with its endpoints moved, and an app follows within
+ * this long.
+ */
+export const DISCOVERY_KEPT_FOR_MS = 5 * 60 * 1000;
+
+/**
+ * The documents this Worker has read: `fetch` → emseapea address → endpoints
+ * and when they were read. In memory only, so a redeploy starts empty.
  *
- * Deliberately NOT cached. The two requests a sign-in makes are the only ones
- * that need this — not one per page view — and a cache would be a second,
- * staler copy of the one fact this file exists to avoid freezing in.
+ * Per `fetch` as well as per address, so what one `fetch` was told is never
+ * the answer for another: a test's stand-in cannot leak into the next test.
+ */
+const discovered = new WeakMap();
+
+/**
+ * Ask emseapea where its OAuth endpoints are (RFC 8414), or answer from memory
+ * when this Worker asked less than `DISCOVERY_KEPT_FOR_MS` ago.
+ *
+ * Safe to keep because it says only where to ask, never who somebody is:
+ * `verifyViewer` still asks userinfo on every request.
+ *
+ * Only a document that was read and named its endpoints is kept, so a failure
+ * is asked again on the next request. The ANSWER is kept and not the promise:
+ * on Cloudflare one request may not wait on another request's fetch.
  */
 export async function discoverEndpoints(env, fetchImpl = fetch) {
   const issuer = String(env.EMSEAPEA_URL).replace(/\/+$/, '');
+  const byIssuer = discovered.get(fetchImpl) ?? new Map();
+  const kept = byIssuer.get(issuer);
+  if (kept && Date.now() - kept.readAt < DISCOVERY_KEPT_FOR_MS) return kept.endpoints;
+
   const res = await fetchImpl(`${issuer}/.well-known/oauth-authorization-server`, {
     headers: { accept: 'application/json' },
   });
@@ -217,7 +240,8 @@ export async function discoverEndpoints(env, fetchImpl = fetch) {
   if (!meta.authorization_endpoint || !meta.token_endpoint) {
     throw new Error('Emseapea sign-in discovery named no authorization or token endpoint.');
   }
-  return {
+  // Frozen: every request in the next few minutes is handed this same object.
+  const endpoints = Object.freeze({
     authorization: String(meta.authorization_endpoint),
     token: String(meta.token_endpoint),
     // Optional (RFC 7009). Used on sign-out when the control plane offers it.
@@ -234,7 +258,10 @@ export async function discoverEndpoints(env, fetchImpl = fetch) {
      * true of.
      */
     userinfo: meta.userinfo_endpoint ? String(meta.userinfo_endpoint) : undefined,
-  };
+  });
+  byIssuer.set(issuer, { endpoints, readAt: Date.now() });
+  discovered.set(fetchImpl, byIssuer);
+  return endpoints;
 }
 
 /**
