@@ -190,8 +190,9 @@ origin. What that costs:
   `__Host-` stops a neighbouring host on the same parent domain writing it.
 - **No refresh token.** Where emseapea offers one, a renewal key is kept in a
   third `HttpOnly` cookie: 24 hours at most, for this app only. Otherwise, when
-  the token expires the app sends the person back through sign-in — one redirect, which
-  they do not see while their emseapea sign-in lasts (8 hours idle, 24 at most).
+  the token expires the app sends the person back through sign-in — one
+  redirect, which they do not see while their emseapea sign-in lasts (8 hours
+  idle, 24 at most).
 - **No server-side session, so no way to end one from here** beyond clearing
   the cookie and revoking the token at sign-out.
 
@@ -202,8 +203,9 @@ own server asks for the next hour while somebody is using the page, and they
 notice nothing. That stops 24 hours after they signed in to emseapea, or when
 they sign out of it, are removed, or may no longer open this app.
 
-Otherwise, when it ends, the page shows one line, *Your sign-in has ended*, with **Sign in again**. That opens a new tab; the page and
-what was typed stay where they are. There is nothing to build:
+Otherwise, when it ends, the page shows one line, *Your sign-in has ended*, with
+**Sign in again**. That opens a new tab and leaves the page as it is. There is
+nothing to build:
 
 - The front door adds one script to the `<head>` of an HTML page it serves to
   somebody signed in. A page with no `<head>` tag does not get it.
@@ -215,9 +217,9 @@ what was typed stay where they are. There is nothing to build:
 - **An app open to visitors:** somebody who was never signed in gets no script,
   and their calls reach `src/app.js` as before. Somebody whose sign-in ended is
   not turned into a visitor mid-page. Reloading makes them one.
-- Not covered: a form sent from script with `form.submit()`, `sendBeacon`,
-  WebSockets, and calls from a web worker.
-
+- Not covered: a form sent after the sign-in was ended early from Emseapea, a
+  form sent from script with `form.submit()`, `sendBeacon`, WebSockets, and
+  calls from a web worker.
 - **The renewal key is not yours to use.** It is in its own cookie, taken off
   the request before `src/app.js` or a file in `public/` is asked for.
 

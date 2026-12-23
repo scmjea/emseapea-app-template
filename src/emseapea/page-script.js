@@ -7,8 +7,9 @@
  * an app that changed one. Your app is src/app.js and whatever it imports.
  *
  * A sign-in lasts about an hour. When it ends under somebody who is typing,
- * the page says so in one line, keeps what they typed, and offers "Sign in
- * again" in a new tab. When they come back the line has gone and Save works.
+ * the page says so in one line and offers "Sign in again" in a new tab, so
+ * nothing here makes them leave the page. When they come back the line has gone
+ * and Save works.
  *
  * ONLY ON A PAGE SERVED TO SOMEBODY SIGNED IN. The front door puts the script
  * below at the top of such a page and of no other, so an app that is open to
@@ -179,7 +180,7 @@ export const PAGE_SCRIPT = `(() => {
       color: '#ffffff', font: '16px/1.5 system-ui, sans-serif',
     });
     const words = document.createElement('span');
-    words.textContent = 'Your sign-in has ended. What you typed is still here.';
+    words.textContent = 'Your sign-in has ended. Keep this page open.';
     // A link, so no pop-up blocker stops it.
     const again = document.createElement('a');
     again.textContent = 'Sign in again';
