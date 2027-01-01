@@ -25,9 +25,12 @@ import assert from 'node:assert/strict';
 import worker from './worker.js';
 import { contentSecurityPolicy, scriptSites } from '../../src/front-end.js';
 
+/** The files these tests ask for are open here: who may see one that is not is
+ *  in every-page-is-behind-sign-in.test.js. */
 const BASE_ENV = {
   GATEWAY_URL: 'https://gateway.example/',
   CREDENTIAL_HANDLE: 'placeholder-app-handle-not-a-real-one',
+  EMSEAPEA_OPEN_PAGES: '/ /styles.css /logo.svg /nothing-here /index.html',
 };
 
 /** A stand-in for the ASSETS binding: three small files, by path. */

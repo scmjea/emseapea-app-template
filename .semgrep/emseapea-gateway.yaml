@@ -23,9 +23,12 @@ rules:
     severity: ERROR
     # A quoted address that is either an Emseapea gateway's own host
     # (`gw-<environment>-[preview-]<12 hex>.<domain>`) or any host followed by
-    # the gateway's `/u/<system>/` path.
+    # the gateway's `/u/<system>/` path. Not a host whose LAST label is `.example`:
+    # that ending is reserved (RFC 2606) and never resolves, so it is the address
+    # a test makes up. Test folders are not skipped: a built app can import from
+    # them.
     pattern-regex: >-
-      ["'`]https?://(?:gw-[a-z0-9]+-(?:preview-)?[0-9a-f]{12}\.[A-Za-z0-9.-]+|[A-Za-z0-9.-]+(?::[0-9]+)?/u/[a-z0-9_-]+(?:/|["'`]))
+      ["'`]https?://(?![A-Za-z0-9.-]*\.example(?::[0-9]+)?[/"'`])(?:gw-[a-z0-9]+-(?:preview-)?[0-9a-f]{12}\.[A-Za-z0-9.-]+|[A-Za-z0-9.-]+(?::[0-9]+)?/u/[a-z0-9_-]+(?:/|["'`]))
   - id: emseapea-bearer-literal
     message: >-
       A bearer token is written into the code. A key reaches this app from its
@@ -41,3 +44,37 @@ rules:
     # A template string that fills the token in (`Bearer ${token}`) is not one.
     pattern-regex: >-
       ["'`](?:[Aa]uthorization:\s*)?[Bb]earer\s+[A-Za-z0-9._~+/=-]{8,}["'`]
+  # THE FRONT DOOR'S SETTINGS (D460, EMS-753). The app is handed a copy of its
+  # settings with each request, and the front door goes by its own. These two
+  # keep code that tries to change the front door's, or looks as if it did, from
+  # reaching an approver. A line that only fetches a class (`DurableObject`), and
+  # `cloudflare:sockets`, are left alone. The leading slash is the top folder, so
+  # a folder of the same name further down is not left out.
+  - id: emseapea-open-pages-setting
+    message: >-
+      The list of open pages is written into the code. Name the pages anybody may
+      open in package.json, under emseapea.openPages, where the approver sees them.
+    metadata:
+      references:
+        - https://linear.app/emseapea/issue/EMS-753
+    languages: [javascript, typescript]
+    severity: ERROR
+    paths:
+      exclude: [/src/emseapea, /test/emseapea]
+    pattern-regex: >-
+      EMSEAPEA_OPEN_PAGES
+  - id: emseapea-settings-from-the-platform
+    message: >-
+      This takes the settings from cloudflare:workers. Use the env your app is
+      handed with each request: fetch(request, env, { viewer }).
+    metadata:
+      references:
+        - https://linear.app/emseapea/issue/EMS-753
+    languages: [javascript, typescript]
+    severity: ERROR
+    paths:
+      exclude: [/src/emseapea, /test/emseapea]
+    # `env` or `withEnv` by name, everything at once (`* as`), or the module asked
+    # for as the code runs.
+    pattern-regex: >-
+      (?:import|export)\s*(?:[\w$]+\s*,\s*)?(?:\{[^}]*\b(?:env|withEnv)\b[^}]*\}|\*(?:\s*as\s+[\w$]+)?)\s*from\s*["']cloudflare:workers["']|\b(?:import|require)\s*\(\s*["'`]cloudflare:workers["'`]

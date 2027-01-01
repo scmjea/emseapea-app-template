@@ -7,6 +7,8 @@
  * an app that changed one. Your app is src/app.js and whatever it imports.
  */
 
+import { own } from './env.js';
+
 /** JSON, with the content type said. */
 export function json(value, status, headers = new Headers()) {
   headers.set('content-type', 'application/json');
@@ -53,7 +55,8 @@ const STYLES = `
  * every value from anywhere else through `escapeHtml` first. The shell loads
  * no script, and the security headers allow none from elsewhere.
  */
-export function htmlPage({ title, body, status = 200, headers = new Headers() }) {
+export function htmlPage(given) {
+  const { title, body, status = 200, headers = new Headers() } = own(given);
   headers.set('content-type', 'text/html; charset=utf-8');
   const html =
     '<!doctype html><html lang="en"><head><meta charset="utf-8">' +

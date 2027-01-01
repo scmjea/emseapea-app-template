@@ -13,7 +13,8 @@
  * cannot change without a new publish and a new sign-off.
  *
  * EVERY REQUEST REACHES THIS WORKER FIRST. The files are not served around it:
- * the front door in `emseapea/front-door.js` checks the viewer, and only then
+ * the front door in `emseapea/front-door.js` checks the viewer, turns away
+ * anybody not signed in unless the file is one of the app's open pages, and only then
  * asks `serveFrontEnd`, which reads the file through the `ASSETS` binding and adds
  * the headers below. On Cloudflare that is Workers static assets with
  * `run_worker_first`; on Azure it is the runtime's own `ASSETS`.
@@ -26,13 +27,16 @@
  * through the gateway. No inline scripts — put scripts in their own files.
  */
 
+import { own } from './emseapea/env.js';
+
 /** A site as package.json lists it: `https://host` or `https://host:port`. */
 const SITE =
   /^https:\/\/[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*(:\d{1,5})?$/;
 
 /** The listed sites, each checked again here: a setting is not trusted to be well formed. */
-export function scriptSites(env) {
-  return String(env?.EMSEAPEA_SCRIPT_SITES ?? '')
+export function scriptSites(given) {
+  const env = own(given);
+  return String(env.EMSEAPEA_SCRIPT_SITES ?? '')
     .split(/\s+/)
     .filter((s) => SITE.test(s));
 }
@@ -60,8 +64,9 @@ export function contentSecurityPolicy(env) {
  * there is none — no front end, not a GET or HEAD, or no such file — so the
  * caller answers it as it always did.
  */
-export async function serveFrontEnd(request, env) {
-  if (!env?.ASSETS || (request.method !== 'GET' && request.method !== 'HEAD')) return undefined;
+export async function serveFrontEnd(request, given) {
+  const env = own(given);
+  if (!env.ASSETS || (request.method !== 'GET' && request.method !== 'HEAD')) return undefined;
   const file = await env.ASSETS.fetch(request);
   if (file.status === 404) return undefined;
   const headers = new Headers(file.headers);
