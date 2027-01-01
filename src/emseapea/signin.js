@@ -855,25 +855,30 @@ function clearCookie(headers, name) {
 }
 
 // ───────────────────────────────────────────────────────────────────────────
-// "You need a … account to see this" — and the step that sentence cannot know
-// about
+// "Your … account is not linked to Emseapea yet" — and the link that sentence
+// cannot carry
 // ───────────────────────────────────────────────────────────────────────────
 
 /**
- * The systems a person can link to emseapea THEMSELVES.
+ * The systems a person can connect to emseapea THEMSELVES.
  *
- * A list rather than a boolean, and a short one, because the answer differs by
- * vendor and getting it wrong points somebody at a page that refuses them.
- * Microsoft's person-scoped access is a refresh token each person grants for
- * their own account, so there is a one-time step they can take. Google's is a
- * signed assertion from a domain-wide delegation an administrator sets up:
- * there is nothing for a person to press, and offering them a link would be
- * this app inventing a control that does not exist.
- *
- * emseapea's `/api/connect/:system/start` refuses anything not in this set
- * with a 400, so a link built for another system is a link that fails.
+ * Which system it is comes from the gateway's answer. It is only ever put in an
+ * address when it is one of these, because emseapea's
+ * `/api/connect/:system/start` refuses any other: Salesforce, for one, is set up
+ * by an administrator, and there is nothing for a person to press.
  */
-const CONNECTABLE_SYSTEMS = new Set(['msgraph']);
+const CONNECTABLE_SYSTEMS = new Set(['msgraph', 'google', 'dataverse', 'hubspot']);
+
+/**
+ * The gateway's reasons that connecting puts right. The others are somebody
+ * else's to fix, or are not about the connection at all: an address not
+ * confirmed yet, an administrator's consent, no account in that system.
+ */
+const FIXED_BY_CONNECTING = new Set([
+  'not_connected',
+  'awaiting_confirmation',
+  'connection_expired',
+]);
 
 /**
  * Where a person links their own account, or `undefined` when no honest link
@@ -899,12 +904,12 @@ const CONNECTABLE_SYSTEMS = new Set(['msgraph']);
 export function connectUrl(given, system, returnTo) {
   const env = own(given);
   if (!env.EMSEAPEA_URL) return undefined;
-  if (!CONNECTABLE_SYSTEMS.has(String(system ?? ''))) return undefined;
+  if (!CONNECTABLE_SYSTEMS.has(system)) return undefined;
   let url;
   try {
     // Built against EMSEAPEA_URL as a base, so a trailing slash on the
     // variable cannot become a doubled one in the path.
-    url = new URL(`/api/connect/${encodeURIComponent(String(system))}/start`, env.EMSEAPEA_URL);
+    url = new URL(`/api/connect/${system}/start`, env.EMSEAPEA_URL);
   } catch {
     return undefined;
   }
@@ -920,21 +925,18 @@ export function connectUrl(given, system, returnTo) {
  * with our own wording would be this app deciding it knows better about
  * somebody else's account.
  *
- * What is ADDED is the reading that sentence cannot make. *"Ask your IT team"*
- * is right for somebody who genuinely has no account, and wrong for somebody
- * who has one and has simply never linked it — the far more common case, and
- * one they can fix themselves in a click. Both are offered, in that order,
- * without claiming to know which applies.
+ * What is ADDED is the link that sentence cannot carry, and only when the
+ * gateway's reason is one that connecting puts right.
  *
  * DELIBERATELY NOT PROMISED: that the link will work. If the organisation has
- * not finished its Microsoft app registration, emseapea says so at that page —
- * at which point "ask your IT team" was right after all, and the person has
- * something specific to ask for.
+ * not finished setting that system up, emseapea says so at that page.
  */
 export function noAccountAnswer(body, request, env) {
-  const said = { message: body?.message };
+  const { message, system, reason } = own(body);
+  const said = { message };
+  if (!FIXED_BY_CONNECTING.has(reason)) return said;
   const { pathname, search } = new URL(request.url);
-  const url = connectUrl(env, body?.system, `${originOf(request)}${pathname}${search}`);
+  const url = connectUrl(env, system, `${originOf(request)}${pathname}${search}`);
   if (!url) return said;
   return {
     ...said,
@@ -943,10 +945,8 @@ export function noAccountAnswer(body, request, env) {
       /** Rendered next to the link. Says what the link is FOR, and what it is
        *  not: this app is not asking for a password and never sees one. */
       why:
-        'You may already have an account and simply never have linked it to emseapea. ' +
-        'Linking is a one-time step, you do it on emseapea, and this app never sees your ' +
-        'password. If that page says connecting is not set up yet, your organisation has not ' +
-        'finished its registration — that is the thing to ask your IT team for.',
+        'You connect your account on emseapea, and this app never sees your password. ' +
+        'If that page says connecting is not set up yet, ask your IT team.',
     },
   };
 }

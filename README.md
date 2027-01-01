@@ -342,20 +342,19 @@ though the handler already did** — your first route will be a copy of it, and 
 copy that only checks because something else remembered to is a copy that stops
 checking the moment it is pasted somewhere new.
 
-## "You need a … account to see this. Ask your IT team."
+## "Your … account is not linked to Emseapea yet"
 
-Signing in to emseapea is **not** the same as linking a vendor account, and
+Signing in to emseapea is **not** the same as connecting a vendor account, and
 this is the step almost everyone misses first.
 
 This app never sees a vendor password. emseapea runs the vendor's OAuth flow,
 keeps the refresh token, and the gateway mints from it — so somebody who has
-signed in to emseapea but never linked their Microsoft account has nothing for
-the gateway to act as, and it answers `no_account`. That is what the message
-above means, and it is why `noAccountAnswer` keeps the gateway's sentence
-verbatim and adds the one thing that sentence cannot know: whether this is a
-person with no account, or a person who has one and never linked it.
+signed in to emseapea but never connected their Microsoft or Google account has
+nothing for the gateway to act as, and it answers `no_account`. `noAccountAnswer`
+keeps the gateway's sentence verbatim and adds a link to connect, when
+connecting is what puts it right.
 
-The link goes to `{EMSEAPEA_URL}/api/connect/msgraph/start`, with
+The link goes to `{EMSEAPEA_URL}/api/connect/<system>/start`, with
 `?return_to=` set to the page they were on, so they come back here rather than
 being left in emseapea. emseapea checks that address against the origins it has
 deployed your organization's apps to and refuses anything else.
@@ -366,14 +365,14 @@ Two things it deliberately does not do:
   somewhere wrong gets reported as a broken link instead of as the missing
   configuration behind it.
 - **It promises nothing about the link working.** If your organization has not
-  finished its Microsoft app registration, that page says so — and *that* is
-  the case where "ask your IT team" was right after all, with something
-  specific to ask for.
+  finished setting that system up, that page says so, and the person has
+  something specific to ask the IT team for.
 
-Only Microsoft is offered, because it is the only system where linking is a
-person's own one-time step. Google Workspace access comes from a domain-wide
-delegation an administrator sets up: there is nothing there for a person to
-press, and emseapea's connect route refuses any other system.
+The gateway's answer says which system it is, and why. A link is offered for
+Microsoft 365 (`msgraph`), Google Workspace (`google`), Dataverse (`dataverse`)
+and HubSpot (`hubspot`), which people connect for themselves, and only when the
+reason is `not_connected`, `awaiting_confirmation` or `connection_expired`. Any
+other reason is somebody else's to fix, and the sentence says whose.
 
 ## An app with no `EMSEAPEA_CLIENT_ID` serves only its open pages
 

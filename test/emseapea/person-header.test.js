@@ -130,13 +130,10 @@ test('no account in the system is rendered, not raised as an error', async () =>
   assert.equal((await res.json()).message, 'You do not have a Google Workspace account yet.');
 });
 
-// ── The step that message cannot know about ───────────────────────────────
+// ── The link that message cannot carry ────────────────────────────────────
 //
-// "Ask your IT team" is the right advice for somebody with no account at all,
-// and the wrong advice for somebody who HAS one and has never linked it to
-// emseapea — which is the common case and one they can fix themselves. The
-// gateway cannot tell the two apart: it knows there is nothing to act as, not
-// why. So the app offers both readings, and the gateway's sentence is kept.
+// The gateway says which system it is and why there is nothing to act as. Where
+// connecting puts that right, the app adds the link, and keeps the sentence.
 
 /**
  * The two variables an app is given when emseapea can sign people in. They are
@@ -153,9 +150,18 @@ const WITHOUT_CONTROL_PLANE = {
   CREDENTIAL_HANDLE: ENV.CREDENTIAL_HANDLE,
 };
 
+/** What the gateway answers for somebody who never connected `system`. */
+const notConnected = (system, message = 'Shown as it is.', reason = 'not_connected') => ({
+  ok: false,
+  outcome: 'no_account',
+  system,
+  reason,
+  message,
+});
+
 test('a Microsoft no-account answer keeps the sentence and adds the link', async () => {
-  const message = 'You need a Microsoft 365 account to see this. Ask your IT team.';
-  stubGateway(() => jsonResponse({ ok: false, outcome: 'no_account', system: 'msgraph', message }));
+  const message = 'Your Microsoft 365 account is not linked to Emseapea yet.';
+  stubGateway(() => jsonResponse(notConnected('msgraph', message)));
   const res = await worker.fetch(
     get('/me/google-files', { 'x-emseapea-person': PERSON }),
     WITH_CONTROL_PLANE,
@@ -189,7 +195,7 @@ test('an app never told where emseapea is builds no link at all', () => {
   // subject is `noAccountAnswer`, so the subject is what it now calls.
   const message = 'You need a Microsoft 365 account to see this. Ask your IT team.';
   const body = noAccountAnswer(
-    { ok: false, outcome: 'no_account', system: 'msgraph', message },
+    notConnected('msgraph', message),
     get('/me/google-files'),
     WITHOUT_CONTROL_PLANE,
   );
@@ -209,16 +215,79 @@ test('and that app refuses rather than acting on a person it cannot check', asyn
   assert.equal(calls.length, 0, 'a person nothing verified reached the gateway');
 });
 
-test('no link for a system a person cannot link themselves', () => {
-  // Google's person-scoped access is a domain-wide delegation an administrator
-  // sets up. There is nothing for a person to press, and emseapea's connect
-  // route refuses anything but Microsoft — so a link here would fail, and
-  // offering one would be this app inventing a control.
-  assert.equal(connectUrl(WITH_CONTROL_PLANE, 'google'), undefined);
-  assert.equal(connectUrl(WITH_CONTROL_PLANE, undefined), undefined);
+test('the worked example offers somebody a link to connect their own Google account', async () => {
+  const message = 'Your Google Workspace account is not linked to Emseapea yet.';
+  stubGateway(() => jsonResponse(notConnected('google', message)));
+  const res = await worker.fetch(
+    get('/me/google-files', { 'x-emseapea-person': PERSON }),
+    WITH_CONTROL_PLANE,
+  );
+  const body = await res.json();
+  assert.equal(body.message, message);
+  const link = new URL(body.connect.url);
+  assert.equal(link.origin, 'https://control-plane.example');
+  assert.equal(link.pathname, '/api/connect/google/start');
+  assert.equal(link.searchParams.get('return_to'), 'https://app.example/me/google-files');
+});
+
+test('the link is for the system the gateway named, when a person connects it themselves', () => {
+  for (const system of ['msgraph', 'google', 'dataverse', 'hubspot']) {
+    for (const reason of ['not_connected', 'awaiting_confirmation', 'connection_expired']) {
+      const body = noAccountAnswer(notConnected(system, 'Said.', reason), get('/x'), ENV);
+      assert.equal(new URL(body.connect.url).pathname, `/api/connect/${system}/start`);
+      assert.equal(body.message, 'Said.');
+    }
+  }
+});
+
+test('no link for a system a person cannot connect, or a name nobody knows', () => {
+  for (const system of [
+    'salesforce',
+    'Google',
+    'google/../msgraph',
+    '../../sign-out?x=',
+    '//elsewhere.example',
+    'https://elsewhere.example/',
+    '',
+    undefined,
+    null,
+    ['google'],
+    { toString: () => 'google' },
+  ]) {
+    assert.equal(connectUrl(WITH_CONTROL_PLANE, system), undefined, String(system));
+    assert.deepEqual(noAccountAnswer(notConnected(system), get('/x'), ENV), {
+      message: 'Shown as it is.',
+    });
+  }
   assert.equal(connectUrl({}, 'msgraph'), undefined);
   assert.equal(connectUrl(undefined, 'msgraph'), undefined);
   assert.equal(connectUrl({ EMSEAPEA_URL: '' }, 'msgraph'), undefined);
+});
+
+test('no link when connecting would not put it right', () => {
+  for (const reason of [
+    'email_unverified',
+    'no_account_in_system',
+    'microsoft_consent_missing',
+    'app_registration_refused',
+    'a_reason_from_later',
+    undefined,
+  ]) {
+    const answer = { ...notConnected('google'), reason };
+    assert.deepEqual(noAccountAnswer(answer, get('/x'), ENV), { message: 'Shown as it is.' });
+  }
+});
+
+test('an answer that names no system or reason is not given one by a careless merge', () => {
+  Object.prototype.system = 'google';
+  Object.prototype.reason = 'not_connected';
+  try {
+    const answer = { ok: false, outcome: 'no_account', message: 'Said.' };
+    assert.equal(noAccountAnswer(answer, get('/x'), ENV).connect, undefined);
+  } finally {
+    delete Object.prototype.system;
+    delete Object.prototype.reason;
+  }
 });
 
 test('a trailing slash on EMSEAPEA_URL does not become a doubled one', () => {
